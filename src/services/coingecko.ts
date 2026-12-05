@@ -290,6 +290,146 @@ export async function fetchHistoricalPrices(
   };
 }
 
+export interface OhlcCandle {
+  ts: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number;
+}
+
+export async function fetchHistoricalOhlc(
+  rawCoinId: string,
+  days: number
+): Promise<{
+  source: string;
+  fetched_at: string;
+  is_stale: boolean;
+  coin_id: string;
+  candles: OhlcCandle[];
+}> {
+  const coinId = normalizeCoinId(rawCoinId);
+  const allowed = [1, 7, 14, 30, 90, 180, 365];
+  const cgDays =
+    allowed.find((d) => d >= days) ?? allowed[allowed.length - 1];
+
+  const [chartRes, ohlcRes] = await Promise.all([
+    fetchHistoricalPrices(coinId, cgDays),
+    fetchCoinGeckoJson<Array<[number, number, number, number, number]>>(
+      `/coins/${encodeURIComponent(coinId)}/ohlc?vs_currency=usd&days=${cgDays}`
+    ).catch(() => null),
+  ]);
+
+  const volumes = chartRes.volumes;
+  const findNearestVol = (tsMs: number): number => {
+    if (volumes.length === 0) return 0;
+    let best = volumes[0][1];
+    let bestDiff = Math.abs(volumes[0][0] - tsMs);
+    for (let i = 1; i < volumes.length; i++) {
+      const diff = Math.abs(volumes[i][0] - tsMs);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = volumes[i][1];
+      }
+    }
+    return best;
+  };
+
+  const ensureUniqueAscending = (raw: OhlcCandle[]): OhlcCandle[] => {
+    const sorted = [...raw].sort((a, b) => a.ts - b.ts);
+    const out: OhlcCandle[] = [];
+    for (const c of sorted) {
+      const prev = out[out.length - 1];
+      if (prev && Math.floor(prev.ts / 1000) >= Math.floor(c.ts / 1000)) {
+        // Merge into existing second bucket
+        prev.high = Math.max(prev.high, c.high);
+        prev.low = Math.min(prev.low, c.low);
+        prev.close = c.close;
+        prev.volume = Math.max(prev.volume ?? 0, c.volume ?? 0);
+      } else {
+        out.push({ ...c });
+      }
+    }
+    return out;
+  };
+
+  // Prefer dense 72-96 candle buckets from market_chart when /ohlc is too coarse
+  const pts = chartRes.prices;
+  if (pts.length >= 90 && (!ohlcRes || ohlcRes.data.length < 60)) {
+    const targetBars = Math.min(96, Math.max(60, Math.floor(pts.length / 2)));
+    const chunkSize = Math.max(1, Math.floor(pts.length / targetBars));
+    const candles: OhlcCandle[] = [];
+    for (let i = 0; i < pts.length; i += chunkSize) {
+      const slice = pts.slice(i, i + chunkSize);
+      if (slice.length === 0) continue;
+      const vals = slice.map((s) => s[1]);
+      const prevClose =
+        candles.length > 0 ? candles[candles.length - 1].close : vals[0];
+      candles.push({
+        ts: slice[slice.length - 1][0],
+        open: prevClose,
+        high: Math.max(prevClose, ...vals),
+        low: Math.min(prevClose, ...vals),
+        close: vals[vals.length - 1],
+        volume: findNearestVol(slice[slice.length - 1][0]),
+      });
+    }
+    return {
+      source: chartRes.source,
+      fetched_at: chartRes.fetched_at,
+      is_stale: chartRes.is_stale,
+      coin_id: coinId,
+      candles: ensureUniqueAscending(candles),
+    };
+  }
+
+  if (ohlcRes && Array.isArray(ohlcRes.data) && ohlcRes.data.length >= 4) {
+    const candles: OhlcCandle[] = ohlcRes.data.map(([ts, o, h, l, c]) => ({
+      ts,
+      open: o,
+      high: h,
+      low: l,
+      close: c,
+      volume: findNearestVol(ts),
+    }));
+    return {
+      source: "Data by CoinGecko API",
+      fetched_at: new Date(ohlcRes.fetchedAt).toISOString(),
+      is_stale: ohlcRes.isStale,
+      coin_id: coinId,
+      candles: ensureUniqueAscending(candles),
+    };
+  }
+
+  const bucketCount = Math.min(84, Math.max(12, Math.floor(pts.length / 2)));
+  const chunkSize = Math.max(1, Math.floor(pts.length / bucketCount));
+  const candles: OhlcCandle[] = [];
+  for (let i = 0; i < pts.length; i += chunkSize) {
+    const slice = pts.slice(i, i + chunkSize);
+    if (slice.length === 0) continue;
+    const vals = slice.map((s) => s[1]);
+    const prevClose =
+      candles.length > 0 ? candles[candles.length - 1].close : vals[0];
+    candles.push({
+      ts: slice[slice.length - 1][0],
+      open: prevClose,
+      high: Math.max(prevClose, ...vals),
+      low: Math.min(prevClose, ...vals),
+      close: vals[vals.length - 1],
+      volume: findNearestVol(slice[slice.length - 1][0]),
+    });
+  }
+
+  return {
+    source: chartRes.source,
+    fetched_at: chartRes.fetched_at,
+    is_stale: chartRes.is_stale,
+    coin_id: coinId,
+    candles: ensureUniqueAscending(candles),
+  };
+}
+
 export async function fetchTrendingCoins(): Promise<{
   source: string;
   fetched_at: string;

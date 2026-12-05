@@ -1,7 +1,13 @@
-import { ArrowUp, Loader2, RotateCcw } from "lucide-react";
+import {
+  ArrowUp,
+  CandlestickChart,
+  Loader2,
+  Radar,
+  RotateCcw,
+} from "lucide-react";
 import { motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
-import type { ChatMessage } from "../types/henzy";
+import type { ChatMessage, ProactiveOpportunityMeta } from "../types/henzy";
 import { HenzyAvatar, type HenzyMood } from "./HenzyAvatar";
 
 interface ChatPanelProps {
@@ -11,6 +17,9 @@ interface ChatPanelProps {
   isSending: boolean;
   onSendMessage: (text: string) => void;
   onClearChat: () => void;
+  onOpenOpportunity?: (opp: ProactiveOpportunityMeta) => void;
+  onScanOpportunities?: () => void;
+  scanningOpportunities?: boolean;
 }
 
 const QUICK_CHIPS = [
@@ -95,6 +104,9 @@ export function ChatPanel({
   isSending,
   onSendMessage,
   onClearChat,
+  onOpenOpportunity,
+  onScanOpportunities,
+  scanningOpportunities = false,
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
@@ -148,18 +160,36 @@ export function ChatPanel({
               : "Mandate-bound paper coach"}
           </span>
         </div>
-        {messages.length > 0 && (
-          <button
-            type="button"
-            onClick={onClearChat}
-            disabled={isSending}
-            aria-label="Reset conversation"
-            className="min-h-[34px] px-2.5 rounded-lg text-xs text-[#8E8E98] hover:text-white hover:bg-white/[0.06] flex items-center gap-1.5 transition-colors disabled:opacity-40 whitespace-nowrap"
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>New</span>
-          </button>
-        )}
+        <div className="flex items-center gap-1 shrink-0">
+          {onScanOpportunities && (
+            <button
+              type="button"
+              onClick={onScanOpportunities}
+              disabled={isSending || scanningOpportunities}
+              aria-label="Scan live setups"
+              className="min-h-[34px] px-2.5 rounded-lg text-xs text-[#A1A1AA] hover:text-white hover:bg-white/[0.06] flex items-center gap-1.5 transition-colors disabled:opacity-40 whitespace-nowrap"
+            >
+              {scanningOpportunities ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Radar className="w-3 h-3" />
+              )}
+              <span>{scanningOpportunities ? "Scanning" : "Scan"}</span>
+            </button>
+          )}
+          {messages.length > 0 && (
+            <button
+              type="button"
+              onClick={onClearChat}
+              disabled={isSending}
+              aria-label="Reset conversation"
+              className="min-h-[34px] px-2.5 rounded-lg text-xs text-[#8E8E98] hover:text-white hover:bg-white/[0.06] flex items-center gap-1.5 transition-colors disabled:opacity-40 whitespace-nowrap"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>New</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Scrollable Message Thread */}
@@ -207,7 +237,31 @@ export function ChatPanel({
                       : "bg-[#0D0D11] border border-white/[0.09] text-[#F4F4F5] rounded-2xl rounded-bl-sm"
                 }`}
               >
+                {!isUser && msg.proactive && (
+                  <div className="mb-1.5 text-[11px] font-medium text-emerald-400">
+                    Opportunity Alert · {msg.proactive.headline}
+                  </div>
+                )}
+
                 <FormattedMessageText text={msg.text} isUser={isUser} />
+
+                {!isUser && msg.proactive && onOpenOpportunity && (
+                  <div className="mt-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenOpportunity(msg.proactive!)}
+                      className="min-h-[34px] px-3 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <CandlestickChart className="w-3.5 h-3.5" />
+                      <span>
+                        Open Chart &amp; Stage{" "}
+                        {msg.proactive.suggestedUsd > 0
+                          ? `$${msg.proactive.suggestedUsd} ${msg.proactive.symbol}`
+                          : msg.proactive.symbol}
+                      </span>
+                    </button>
+                  </div>
+                )}
 
                 <div
                   className={`mt-2 pt-1.5 border-t flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] ${

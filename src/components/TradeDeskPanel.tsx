@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Loader2,
+  Maximize2,
   Search,
   ShieldAlert,
 } from "lucide-react";
@@ -12,8 +13,9 @@ import {
   fetchAlpacaStatus,
 } from "../services/alpaca";
 import {
+  type OhlcCandle,
   fetchCoinMarketData,
-  fetchHistoricalPrices,
+  fetchHistoricalOhlc,
   normalizeCoinId,
 } from "../services/coingecko";
 import {
@@ -35,7 +37,6 @@ import type {
   PortfolioSnapshot,
 } from "../types/henzy";
 import {
-  type ChartPoint,
   type ChartTimeframe,
   PriceChart,
 } from "./PriceChart";
@@ -135,7 +136,7 @@ function formatPriceUsd(val: number): string {
   return `$${val.toPrecision(4)}`;
 }
 
-function buildDexFallbackSeries(report: MemeResearchReport): ChartPoint[] {
+function buildDexFallbackCandles(report: MemeResearchReport): OhlcCandle[] {
   const now = Date.now();
   const pNow = report.priceUsd;
   if (pNow <= 0) return [];
@@ -143,23 +144,38 @@ function buildDexFallbackSeries(report: MemeResearchReport): ChartPoint[] {
     const factor = 1 + pct / 100;
     return factor > 0.05 ? pNow / factor : pNow;
   };
-  return [
-    { ts: now - 24 * 3600_000, price: calcPrev(report.priceChange24h), volume: report.volume24hUsd * 0.35 },
-    { ts: now - 6 * 3600_000, price: calcPrev(report.priceChange6h), volume: report.volume24hUsd * 0.25 },
-    { ts: now - 1 * 3600_000, price: calcPrev(report.priceChange1h), volume: report.volume1hUsd },
-    { ts: now - 5 * 60_000, price: calcPrev(report.priceChange5m), volume: report.volume1hUsd * 0.2 },
-    { ts: now, price: pNow, volume: report.volume1hUsd * 0.15 },
+  const pts = [
+    { ts: now - 24 * 3600_000, p: calcPrev(report.priceChange24h), v: report.volume24hUsd * 0.35 },
+    { ts: now - 6 * 3600_000, p: calcPrev(report.priceChange6h), v: report.volume24hUsd * 0.25 },
+    { ts: now - 1 * 3600_000, p: calcPrev(report.priceChange1h), v: report.volume1hUsd },
+    { ts: now - 5 * 60_000, p: calcPrev(report.priceChange5m), v: report.volume1hUsd * 0.2 },
+    { ts: now, p: pNow, v: report.volume1hUsd * 0.15 },
   ];
+  return pts.map((pt, idx) => {
+    const prev = idx > 0 ? pts[idx - 1].p : pt.p;
+    return {
+      ts: pt.ts,
+      open: prev,
+      high: Math.max(prev, pt.p) * 1.003,
+      low: Math.min(prev, pt.p) * 0.997,
+      close: pt.p,
+      volume: pt.v,
+    };
+  });
 }
 
 interface TradeDeskPanelProps {
   onTriggerPrompt: (prompt: string) => void;
+  onOpenFullChart?: () => void;
 }
 
 type DeskSection = "ticket" | "research";
 type ExecutionVenue = "alpaca" | "jupiter";
 
-export function TradeDeskPanel({ onTriggerPrompt }: TradeDeskPanelProps) {
+export function TradeDeskPanel({
+  onTriggerPrompt,
+  onOpenFullChart,
+}: TradeDeskPanelProps) {
   const [selectedAsset, setSelectedAsset] = useState<AssetItem>(
     WATCHLIST_ASSETS[0]
   );
@@ -168,7 +184,7 @@ export function TradeDeskPanel({ onTriggerPrompt }: TradeDeskPanelProps) {
 
   // Chart state
   const [timeframe, setTimeframe] = useState<ChartTimeframe>("7D");
-  const [chartPoints, setChartPoints] = useState<ChartPoint[]>([]);
+  const [chartCandles, setChartCandles] = useState<OhlcCandle[]>([]);
   const [chartLoading, setChartLoading] = useState(false);
   const [chartError, setChartError] = useState<string | null>(null);
   const [chartSource, setChartSource] = useState("Data by CoinGecko API");
@@ -228,7 +244,7 @@ export function TradeDeskPanel({ onTriggerPrompt }: TradeDeskPanelProps) {
     setOrderError(null);
   }, [selectedAsset]);
 
-  // Load real chart series when asset or timeframe changes
+  // Load real OHLC chart series when asset or timeframe changes
   useEffect(() => {
     let cancelled = false;
 
@@ -237,25 +253,13 @@ export function TradeDeskPanel({ onTriggerPrompt }: TradeDeskPanelProps) {
       setChartError(null);
       try {
         const days = TIMEFRAME_DAYS[timeframe];
-        const hist = await fetchHistoricalPrices(selectedAsset.coinId, days);
+        const res = await fetchHistoricalOhlc(selectedAsset.coinId, days);
         if (cancelled) return;
 
-        const merged: ChartPoint[] = hist.prices.map(([ts, price], idx) => ({
-          ts,
-          price,
-          volume: hist.volumes[idx]?.[1] ?? 0,
-        }));
-
-        // Downsample cleanly to <= 90 points for responsive rendering
-        const step = Math.max(1, Math.floor(merged.length / 90));
-        const sampled = merged.filter(
-          (_, idx) => idx % step === 0 || idx === merged.length - 1
-        );
-
-        setChartPoints(sampled);
-        setChartSource("Data by CoinGecko API");
-        if (sampled.length > 0) {
-          setLiveSpotPrice(sampled[sampled.length - 1].price);
+        setChartCandles(res.candles);
+        setChartSource(res.source);
+        if (res.candles.length > 0) {
+          setLiveSpotPrice(res.candles[res.candles.length - 1].close);
         }
       } catch {
         // Fallback: try DexScreener live Solana curve if asset has mint or is meme
@@ -267,16 +271,16 @@ export function TradeDeskPanel({ onTriggerPrompt }: TradeDeskPanelProps) {
           if (report.found) {
             setMemeReport(report);
             setLiveSpotPrice(report.priceUsd);
-            setChartPoints(buildDexFallbackSeries(report));
+            setChartCandles(buildDexFallbackCandles(report));
             setChartSource("DexScreener Solana Pool Curve");
             setChartError(null);
           } else {
-            setChartPoints([]);
+            setChartCandles([]);
             setChartError(`No price series available for ${selectedAsset.symbol}.`);
           }
         } catch (err2) {
           if (cancelled) return;
-          setChartPoints([]);
+          setChartCandles([]);
           setChartError(
             err2 instanceof Error
               ? err2.message
@@ -293,6 +297,44 @@ export function TradeDeskPanel({ onTriggerPrompt }: TradeDeskPanelProps) {
       cancelled = true;
     };
   }, [selectedAsset, timeframe]);
+
+  // Live 25s spot tick update on latest candle
+  useEffect(() => {
+    let active = true;
+    const tickSpot = async () => {
+      try {
+        let nextPrice = 0;
+        if (selectedAsset.isMeme && selectedAsset.mint) {
+          const rep = await runMemeResearch(selectedAsset.mint);
+          if (rep.found && rep.priceUsd > 0) nextPrice = rep.priceUsd;
+        } else {
+          const cg = await fetchCoinMarketData([selectedAsset.coinId]);
+          if (cg.coins[0]?.price) nextPrice = cg.coins[0].price;
+        }
+        if (!active || nextPrice <= 0) return;
+        setLiveSpotPrice(nextPrice);
+        setChartCandles((prev) => {
+          if (prev.length === 0) return prev;
+          const next = [...prev];
+          const last = next[next.length - 1];
+          next[next.length - 1] = {
+            ...last,
+            close: nextPrice,
+            high: Math.max(last.high, nextPrice),
+            low: Math.min(last.low, nextPrice),
+          };
+          return next;
+        });
+      } catch {
+        // silent background tick fallback
+      }
+    };
+    const timer = window.setInterval(tickSpot, 25_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [selectedAsset]);
 
   const handleLoadResearch = useCallback(async (query: string) => {
     setMemeLoading(true);
@@ -504,32 +546,47 @@ export function TradeDeskPanel({ onTriggerPrompt }: TradeDeskPanelProps) {
           </button>
         </form>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-          {WATCHLIST_ASSETS.map((asset) => {
-            const active = selectedAsset.coinId === asset.coinId;
-            return (
-              <button
-                key={asset.coinId}
-                type="button"
-                onClick={() => setSelectedAsset(asset)}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? "bg-[#F4F4F5] text-black font-semibold"
-                    : "bg-[#0B0B0E] border border-white/[0.08] text-[#A1A1AA] hover:text-white"
-                }`}
-              >
-                {asset.symbol}
-              </button>
-            );
-          })}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            {WATCHLIST_ASSETS.map((asset) => {
+              const active = selectedAsset.coinId === asset.coinId;
+              return (
+                <button
+                  key={asset.coinId}
+                  type="button"
+                  onClick={() => setSelectedAsset(asset)}
+                  className={`min-h-[34px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? "bg-[#F4F4F5] text-black font-semibold"
+                      : "bg-[#0B0B0E] border border-white/[0.08] text-[#A1A1AA] hover:text-white"
+                  }`}
+                >
+                  {asset.symbol}
+                </button>
+              );
+            })}
+          </div>
+          {onOpenFullChart && (
+            <button
+              type="button"
+              onClick={onOpenFullChart}
+              title="Open Full TradingView Chart, Drawing Tools & Chat"
+              className="min-h-[34px] px-2.5 rounded-lg bg-[#0B0B0E] hover:bg-white/[0.08] border border-white/[0.12] text-[11px] font-medium text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Maximize2 className="w-3 h-3" />
+              <span>Full Chart</span>
+            </button>
+          )}
         </div>
       </div>
 
       {/* Live Interactive Chart */}
       <PriceChart
+        coinId={selectedAsset.coinId}
         symbol={selectedAsset.symbol}
         name={selectedAsset.name}
-        points={chartPoints}
+        candles={chartCandles}
+        points={[]}
         timeframe={timeframe}
         onTimeframeChange={setTimeframe}
         loading={chartLoading}

@@ -11,6 +11,7 @@ import { onAuthStateChanged, type User } from "firebase/auth";
 import {
   CandlestickChart,
   LayoutGrid,
+  LogIn,
   LogOut,
   MessageSquare,
   ShieldAlert,
@@ -20,6 +21,7 @@ import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChatPanel } from "./components/ChatPanel";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { FullTradeChatView } from "./components/FullTradeChatView";
 import { LandingView } from "./components/LandingView";
 import { OnboardingChat } from "./components/OnboardingChat";
 import { SidebarPanel } from "./components/SidebarPanel";
@@ -36,6 +38,7 @@ import {
   setFirestoreActiveUser,
 } from "./services/firestoreSync";
 import { type GeminiContent, sendHenzyMessage } from "./services/henzyChat";
+import { scanAndMaybeTextFirst } from "./services/opportunityScanner";
 import {
   computePortfolioSnapshot,
   getLivePaperPortfolio,
@@ -50,6 +53,7 @@ import {
   loadAuditLog,
   loadChatMessages,
   loadDrafts,
+  loadLocalMode,
   loadMorningBrief,
   loadOnboarding,
   loadPastPostsRaw,
@@ -57,6 +61,7 @@ import {
   loadUserMemory,
   loadVoiceProfile,
   saveChatMessages,
+  saveLocalMode,
   syncLocalFromFirestore,
 } from "./services/storage";
 import { learnFromConversation } from "./services/userLearning";
@@ -68,24 +73,32 @@ import type {
   HenzyUserMemory,
   MorningBriefData,
   PortfolioSnapshot,
+  ProactiveOpportunityMeta,
   VoiceProfile,
   WalletContextData,
 } from "./types/henzy";
 
 type AppView = "landing" | "onboarding" | "workspace";
 type MobilePane = "portfolio" | "chat" | "trade" | "studio";
+type WorkspaceMode = "standard" | "full_chart";
 
 function HenzyWorkspace({
   firebaseUser,
   onSignOut,
+  onOpenAuthGate,
 }: {
   firebaseUser: User | null;
   onSignOut: () => void;
+  onOpenAuthGate: () => void;
 }) {
   const { publicKey, connected } = useWallet();
 
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("standard");
   const [mobilePane, setMobilePane] = useState<MobilePane>("chat");
   const [studioTab, setStudioTab] = useState<StudioTab>("morning_brief");
+  const [stagedOpportunity, setStagedOpportunity] =
+    useState<ProactiveOpportunityMeta | null>(null);
+  const [scanningNow, setScanningNow] = useState(false);
 
   const [portfolio, setPortfolio] = useState<PortfolioSnapshot>(() =>
     computePortfolioSnapshot(loadPortfolio())
@@ -183,6 +196,45 @@ function HenzyWorkspace({
       setWalletContext(getLatestWalletContextSnapshot());
     }
   }, [connected, publicKey]);
+
+  const handleScanOpportunity = useCallback(
+    async (opts?: { force?: boolean; isInitialGreeting?: boolean }) => {
+      if (isSending) return;
+      setScanningNow(true);
+      try {
+        await scanAndMaybeTextFirst(opts);
+      } finally {
+        setScanningNow(false);
+      }
+    },
+    [isSending]
+  );
+
+  // Henzy proactively texts first when entering workspace or when an opportunity forms
+  useEffect(() => {
+    const initialTimer = setTimeout(() => {
+      const existing = loadChatMessages();
+      if (existing.length === 0) {
+        void handleScanOpportunity({ isInitialGreeting: true });
+      } else {
+        void handleScanOpportunity({ force: false });
+      }
+    }, 2200);
+
+    const interval = setInterval(() => {
+      void handleScanOpportunity({ force: false });
+    }, 4 * 60 * 1000);
+
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+    };
+  }, [handleScanOpportunity]);
+
+  const handleOpenOpportunity = useCallback((opp: ProactiveOpportunityMeta) => {
+    setStagedOpportunity(opp);
+    setWorkspaceMode("full_chart");
+  }, []);
 
   const handleSendMessage = async (text: string) => {
     const trimmed = text.trim();
@@ -287,38 +339,103 @@ function HenzyWorkspace({
   return (
     <div className="h-dvh flex flex-col bg-black text-[#F4F4F5] overflow-hidden">
       {/* Compact Top Bar (<= 56px) */}
-      <header className="h-12 lg:h-14 shrink-0 px-4 lg:px-6 border-b border-white/[0.08] bg-black/90 backdrop-blur-xl flex items-center justify-between gap-3">
-        <div className="flex items-baseline gap-3 min-w-0">
+      <header className="h-12 lg:h-14 shrink-0 px-3 lg:px-6 border-b border-white/[0.08] bg-black/90 backdrop-blur-xl flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-3 min-w-0">
           <span className="text-base lg:text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0">
             Henzy
           </span>
-          <span className="hidden md:inline text-xs text-[#71717A] truncate">
+          <span className="hidden xl:inline text-xs text-[#71717A] truncate">
             Trading coach with a spine. Paper trading only.
           </span>
+
+          {/* Workspace vs Full Chart + Chat Mode Switcher */}
+          <div className="hidden sm:flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0B0E] border border-white/[0.1] shrink-0">
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode("standard")}
+              className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                workspaceMode === "standard"
+                  ? "bg-[#F4F4F5] text-black font-semibold"
+                  : "text-[#8E8E98] hover:text-white"
+              }`}
+            >
+              Workspace
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode("full_chart")}
+              className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                workspaceMode === "full_chart"
+                  ? "bg-[#F4F4F5] text-black font-semibold"
+                  : "text-[#8E8E98] hover:text-white"
+              }`}
+            >
+              <CandlestickChart className="w-3 h-3" />
+              <span>Chart + Chat</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0E0E12] border border-white/[0.12] text-[#E4E4E7] text-[10px] lg:text-[11px] font-medium tracking-wide whitespace-nowrap">
+          <button
+            type="button"
+            onClick={() =>
+              setWorkspaceMode((m) =>
+                m === "full_chart" ? "standard" : "full_chart"
+              )
+            }
+            className="sm:hidden min-h-[32px] px-2.5 rounded-lg bg-[#0E0E12] border border-white/[0.12] text-[11px] font-medium text-white flex items-center gap-1 whitespace-nowrap"
+          >
+            <CandlestickChart className="w-3 h-3" />
+            <span>{workspaceMode === "full_chart" ? "Desk" : "Full Chart"}</span>
+          </button>
+
+          <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0E0E12] border border-white/[0.12] text-[#E4E4E7] text-[10px] lg:text-[11px] font-medium tracking-wide whitespace-nowrap">
             <ShieldAlert className="w-3 h-3 text-amber-400 shrink-0" />
             <span>PAPER TRADING ONLY</span>
           </div>
 
-          {firebaseUser && (
+          {firebaseUser ? (
             <button
               type="button"
               onClick={onSignOut}
               title={firebaseUser.email || "Sign out"}
               aria-label="Sign out"
-              className="min-h-[34px] px-2.5 rounded-lg bg-[#0E0E12] hover:bg-white/[0.08] border border-white/[0.08] text-[11px] text-[#A1A1AA] hover:text-white flex items-center gap-1.5 transition-colors"
+              className="min-h-[34px] px-2.5 rounded-lg bg-[#0E0E12] hover:bg-white/[0.08] border border-white/[0.08] text-[11px] text-[#A1A1AA] hover:text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <LogOut className="w-3 h-3" />
               <span className="hidden sm:inline">Sign out</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenAuthGate}
+              className="min-h-[34px] px-2.5 rounded-lg bg-[#0E0E12] hover:bg-white/[0.08] border border-white/[0.12] text-[11px] text-[#E4E4E7] flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <LogIn className="w-3 h-3" />
+              <span>Local · Sync</span>
             </button>
           )}
         </div>
       </header>
 
-      {/* Mobile Smooth Animated Pane View (< lg) */}
+      {workspaceMode === "full_chart" ? (
+        <FullTradeChatView
+          messages={messages}
+          streamingText={streamingText}
+          toolStatus={toolStatus}
+          isSending={isSending}
+          onSendMessage={handleSendMessage}
+          onClearChat={handleClearChat}
+          onExitFullView={() => setWorkspaceMode("standard")}
+          stagedOpportunity={stagedOpportunity}
+          onConsumeOpportunity={() => setStagedOpportunity(null)}
+          onScanNow={() => handleScanOpportunity({ force: true })}
+          scanningNow={scanningNow}
+        />
+      ) : (
+        <>
+          {/* Mobile Smooth Animated Pane View (< lg) */}
       <div className="flex-1 min-h-0 lg:hidden relative overflow-hidden">
         <AnimatePresence mode="wait">
           {mobilePane === "portfolio" && (
@@ -356,6 +473,9 @@ function HenzyWorkspace({
                 isSending={isSending}
                 onSendMessage={handleSendMessage}
                 onClearChat={handleClearChat}
+                onOpenOpportunity={handleOpenOpportunity}
+                onScanOpportunities={() => handleScanOpportunity({ force: true })}
+                scanningOpportunities={scanningNow}
               />
             </motion.div>
           )}
@@ -369,7 +489,10 @@ function HenzyWorkspace({
               transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
               className="h-full overflow-y-auto p-4 bg-black"
             >
-              <TradeDeskPanel onTriggerPrompt={handleSendMessage} />
+              <TradeDeskPanel
+                onTriggerPrompt={handleSendMessage}
+                onOpenFullChart={() => setWorkspaceMode("full_chart")}
+              />
             </motion.div>
           )}
 
@@ -393,6 +516,7 @@ function HenzyWorkspace({
                 auditLog={auditLog}
                 userMemory={userMemory}
                 onTriggerPrompt={handleSendMessage}
+                onOpenFullChart={() => setWorkspaceMode("full_chart")}
               />
             </motion.div>
           )}
@@ -418,6 +542,9 @@ function HenzyWorkspace({
             isSending={isSending}
             onSendMessage={handleSendMessage}
             onClearChat={handleClearChat}
+            onOpenOpportunity={handleOpenOpportunity}
+            onScanOpportunities={() => handleScanOpportunity({ force: true })}
+            scanningOpportunities={scanningNow}
           />
         </div>
         <div className="min-h-0">
@@ -432,6 +559,7 @@ function HenzyWorkspace({
             auditLog={auditLog}
             userMemory={userMemory}
             onTriggerPrompt={handleSendMessage}
+            onOpenFullChart={() => setWorkspaceMode("full_chart")}
           />
         </div>
       </div>
@@ -473,6 +601,8 @@ function HenzyWorkspace({
           })}
         </div>
       </nav>
+        </>
+      )}
     </div>
   );
 }
@@ -480,7 +610,9 @@ function HenzyWorkspace({
 function HenzyShell() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [view, setView] = useState<AppView>("landing");
+  const [view, setView] = useState<AppView>(() =>
+    loadLocalMode() ? "workspace" : "landing"
+  );
   const [showAuthGate, setShowAuthGate] = useState(false);
 
   useEffect(() => {
@@ -489,6 +621,7 @@ function HenzyShell() {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
+        saveLocalMode(false);
         setFirestoreActiveUser(user.uid);
         try {
           await ensureUserProfile({
@@ -513,6 +646,7 @@ function HenzyShell() {
 
   const handleSignOut = async () => {
     await signOutFirebase();
+    saveLocalMode(false);
     setFirestoreActiveUser(null);
     setView("landing");
   };
@@ -550,6 +684,7 @@ function HenzyShell() {
         <HenzyWorkspace
           firebaseUser={firebaseUser}
           onSignOut={handleSignOut}
+          onOpenAuthGate={() => setShowAuthGate(true)}
         />
       )}
 

@@ -2,7 +2,10 @@ import { useWallet } from "@solana/wallet-adapter-react";
 import { useWalletModal } from "@solana/wallet-adapter-react-ui";
 import { PublicKey } from "@solana/web3.js";
 import {
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Loader2,
   ShieldCheck,
   Wallet,
@@ -10,13 +13,17 @@ import {
 } from "lucide-react";
 import { motion } from "motion/react";
 import { useState } from "react";
-import { signInWithGooglePopup } from "../lib/firebase";
+import {
+  getFirebaseAuthErrorDetails,
+  signInWithGooglePopup,
+} from "../lib/firebase";
 import {
   ensureUserProfile,
   setFirestoreActiveUser,
 } from "../services/firestoreSync";
 import {
   loadOnboarding,
+  saveLocalMode,
   saveOnboarding,
   syncLocalFromFirestore,
 } from "../services/storage";
@@ -40,6 +47,11 @@ export function WalletAuthGate({
   const [verifyingWallet, setVerifyingWallet] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [authDomainHint, setAuthDomainHint] = useState<{
+    hostname: string;
+    consoleUrl: string;
+  } | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
 
   const activeAddress = publicKey?.toBase58() || onboarding.walletAddress || "";
 
@@ -126,6 +138,7 @@ export function WalletAuthGate({
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
     setError(null);
+    setAuthDomainHint(null);
     try {
       const user = await signInWithGooglePopup();
       const finalOnboarding = {
@@ -134,6 +147,7 @@ export function WalletAuthGate({
         completed: true,
       };
       saveOnboarding(finalOnboarding);
+      saveLocalMode(false);
 
       setFirestoreActiveUser(user.uid);
       await ensureUserProfile({
@@ -144,12 +158,34 @@ export function WalletAuthGate({
       await syncLocalFromFirestore(user.uid);
       onAuthenticated();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Sign in failed. Please retry."
-      );
+      const details = getFirebaseAuthErrorDetails(err);
+      setError(details.message);
+      if (details.isUnauthorizedDomain && details.currentHostname) {
+        setAuthDomainHint({
+          hostname: details.currentHostname,
+          consoleUrl: details.consoleUrl,
+        });
+      }
     } finally {
       setSigningIn(false);
     }
+  };
+
+  const handleContinueLocalMode = () => {
+    const finalOnboarding = {
+      ...onboarding,
+      walletAddress: activeAddress || onboarding.walletAddress,
+      completed: true,
+    };
+    saveOnboarding(finalOnboarding);
+    saveLocalMode(true);
+    onAuthenticated();
+  };
+
+  const handleCopyHostname = (hostname: string) => {
+    navigator.clipboard?.writeText(hostname);
+    setCopiedDomain(true);
+    setTimeout(() => setCopiedDomain(false), 1800);
   };
 
   return (
@@ -266,19 +302,19 @@ export function WalletAuthGate({
           )}
         </div>
 
-        {/* Step 2: Google Auth for Private Database */}
-        <div className="rounded-xl bg-black border border-white/[0.08] p-4 space-y-3">
+        {/* Step 2: Google Auth for Private Database + Local Mode fallback */}
+        <div className="rounded-xl bg-black border border-white/[0.08] p-4 space-y-2.5">
           <div className="text-xs font-semibold text-white">
             2. Create Account &amp; Sync Workspace
           </div>
           <p className="text-[11px] text-[#8E8E98] leading-relaxed">
-            Sign in with Google to save your paper trades, mandate rules, meme research, and voice drafts securely.
+            Sign in with Google to sync your paper trades, mandate rules, and drafts to Firebase, or open immediately in Local Paper Mode.
           </p>
           <button
             type="button"
             onClick={handleGoogleSignIn}
             disabled={signingIn}
-            className="w-full min-h-[46px] px-4 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center justify-center gap-2 active:scale-[0.99] transition-all disabled:opacity-50"
+            className="w-full min-h-[44px] px-4 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center justify-center gap-2 active:scale-[0.99] transition-all disabled:opacity-50"
           >
             {signingIn && <Loader2 className="w-4 h-4 animate-spin" />}
             <span>
@@ -287,11 +323,53 @@ export function WalletAuthGate({
                 : "Continue with Google & Open Desk"}
             </span>
           </button>
+          <button
+            type="button"
+            onClick={handleContinueLocalMode}
+            className="w-full min-h-[40px] px-4 rounded-xl bg-[#0E0E12] hover:bg-white/[0.08] border border-white/[0.1] text-[#D4D4D8] text-xs font-medium transition-colors"
+          >
+            Continue in Local Paper Mode (Device Storage)
+          </button>
         </div>
 
         {error && (
-          <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-300">
-            {error}
+          <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3.5 text-xs text-red-200 space-y-2.5">
+            <p className="leading-relaxed">{error}</p>
+            {authDomainHint && (
+              <div className="pt-2 border-t border-red-500/20 space-y-2">
+                <div className="flex items-center justify-between gap-2 bg-black/60 rounded-lg px-2.5 py-1.5 border border-white/[0.08]">
+                  <code className="text-[11px] text-[#F4F4F5] truncate">
+                    {authDomainHint.hostname}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyHostname(authDomainHint.hostname)}
+                    className="text-[11px] text-white hover:text-[#D4D4D8] flex items-center gap-1 shrink-0"
+                  >
+                    {copiedDomain ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-400" />
+                        <span className="text-emerald-400">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Copy domain</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <a
+                  href={authDomainHint.consoleUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-white underline underline-offset-2 hover:text-[#D4D4D8]"
+                >
+                  <span>Open Firebase Authorized Domains</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            )}
           </div>
         )}
       </motion.div>

@@ -1,6 +1,7 @@
 import type {
   AfterReportData,
   AuditLogEntry,
+  ChartDrawing,
   ChatMessage,
   DraftedPost,
   HenzyUserMemory,
@@ -30,6 +31,8 @@ const KEYS = {
   CHAT_MESSAGES: "henzy_chat_messages_v1",
   ONBOARDING: "henzy_onboarding_v1",
   USER_MEMORY: "henzy_user_memory_v1",
+  CHART_DRAWINGS: "henzy_chart_drawings_v1",
+  LOCAL_MODE: "henzy_local_mode_v1",
 } as const;
 
 export const STATE_EVENT = "henzy-state-updated";
@@ -101,6 +104,33 @@ export function loadOnboarding(): OnboardingProfile {
 
 export function saveOnboarding(profile: OnboardingProfile) {
   writeJson(KEYS.ONBOARDING, profile);
+}
+
+export function loadLocalMode(): boolean {
+  try {
+    return localStorage.getItem(KEYS.LOCAL_MODE) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveLocalMode(enabled: boolean) {
+  try {
+    localStorage.setItem(KEYS.LOCAL_MODE, enabled ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
+
+export function loadChartDrawings(coinId: string): ChartDrawing[] {
+  const all = readJson<Record<string, ChartDrawing[]>>(KEYS.CHART_DRAWINGS, {});
+  return Array.isArray(all[coinId]) ? all[coinId] : [];
+}
+
+export function saveChartDrawings(coinId: string, drawings: ChartDrawing[]) {
+  const all = readJson<Record<string, ChartDrawing[]>>(KEYS.CHART_DRAWINGS, {});
+  all[coinId] = drawings.slice(-40);
+  writeJson(KEYS.CHART_DRAWINGS, all);
 }
 
 export function loadUserMemory(): HenzyUserMemory {

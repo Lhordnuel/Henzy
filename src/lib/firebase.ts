@@ -95,6 +95,71 @@ export async function testFirestoreConnection(): Promise<boolean> {
   }
 }
 
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+
+export function getFirebaseAuthErrorDetails(err: unknown): {
+  code: string;
+  message: string;
+  isUnauthorizedDomain: boolean;
+  currentHostname: string;
+  consoleUrl: string;
+} {
+  const currentHostname =
+    typeof window !== "undefined" ? window.location.hostname : "";
+  const consoleUrl = `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`;
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  const code =
+    typeof err === "object" && err !== null && "code" in err
+      ? String((err as { code?: unknown }).code || "")
+      : "";
+
+  const isUnauthorizedDomain =
+    code === "auth/unauthorized-domain" ||
+    rawMessage.includes("auth/unauthorized-domain");
+
+  if (isUnauthorizedDomain) {
+    return {
+      code: "auth/unauthorized-domain",
+      message: `Firebase Auth does not yet recognize "${currentHostname}". Add it under Firebase Auth → Settings → Authorized domains, or continue in Local Paper Mode below.`,
+      isUnauthorizedDomain: true,
+      currentHostname,
+      consoleUrl,
+    };
+  }
+
+  if (code === "auth/popup-blocked" || rawMessage.includes("popup-blocked")) {
+    return {
+      code: "auth/popup-blocked",
+      message:
+        "Browser blocked the Google sign-in popup. Allow popups for this site or continue in Local Paper Mode below.",
+      isUnauthorizedDomain: false,
+      currentHostname,
+      consoleUrl,
+    };
+  }
+
+  if (
+    code === "auth/popup-closed-by-user" ||
+    rawMessage.includes("popup-closed-by-user")
+  ) {
+    return {
+      code: "auth/popup-closed-by-user",
+      message: "Sign-in window closed before completing authentication.",
+      isUnauthorizedDomain: false,
+      currentHostname,
+      consoleUrl,
+    };
+  }
+
+  return {
+    code: code || "auth/unknown",
+    message: rawMessage || "Sign in failed. Please retry.",
+    isUnauthorizedDomain: false,
+    currentHostname,
+    consoleUrl,
+  };
+}
+
 export async function signInWithGooglePopup() {
   const credential = await signInWithPopup(auth, googleProvider);
   return credential.user;

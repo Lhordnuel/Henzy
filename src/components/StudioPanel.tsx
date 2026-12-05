@@ -54,6 +54,7 @@ interface StudioPanelProps {
   auditLog: AuditLogEntry[];
   userMemory: HenzyUserMemory;
   onTriggerPrompt: (prompt: string) => void;
+  onOpenFullChart?: () => void;
 }
 
 export function StudioPanel({
@@ -67,6 +68,7 @@ export function StudioPanel({
   auditLog,
   userMemory,
   onTriggerPrompt,
+  onOpenFullChart,
 }: StudioPanelProps) {
   const [postsInput, setPostsInput] = useState(pastPostsRaw);
   const [analyzingVoice, setAnalyzingVoice] = useState(false);
@@ -204,7 +206,10 @@ export function StudioPanel({
           >
             {/* TRADE DESK TAB */}
             {activeTab === "trade_desk" && (
-              <TradeDeskPanel onTriggerPrompt={onTriggerPrompt} />
+              <TradeDeskPanel
+                onTriggerPrompt={onTriggerPrompt}
+                onOpenFullChart={onOpenFullChart}
+              />
             )}
 
             {/* MORNING BRIEF TAB */}

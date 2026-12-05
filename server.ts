@@ -867,6 +867,101 @@ async function startServer() {
     }
   });
 
+  app.post("/api/gemini/proactive-scan", async (req, res) => {
+    const {
+      candidates,
+      portfolio,
+      mandate,
+      userMemory,
+      isInitialGreeting,
+    } = req.body ?? {};
+    if (!Array.isArray(candidates) || candidates.length === 0) {
+      res.status(400).json({ error: "Live market candidates array required." });
+      return;
+    }
+
+    try {
+      const ai = getGeminiClient();
+      const response = await ai.models.generateContent({
+        model: MODEL_NAME,
+        contents: JSON.stringify({
+          task: isInitialGreeting
+            ? "Open the trading session proactively by texting the user first with the sharpest mandate-compliant opportunity or watchlist setup from the live CoinGecko market scan below."
+            : "Evaluate the live market signal below and decide if it warrants proactively texting the user with a concise, disciplined trade opportunity or position review.",
+          live_candidates: candidates,
+          paper_portfolio: portfolio,
+          mandate_rules: mandate,
+          user_memory: userMemory,
+        }),
+        config: {
+          systemInstruction:
+            "You are Henzy — a crisp, disciplined crypto trading coach texting the user first when you spot a real market setup on CoinGecko. HARD RULES: Paper trading only; NEVER promise returns; NEVER say 'this will go up'; NEVER invent prices or volumes not in live_candidates; ALWAYS respect mandate_rules (if trades_today >= max_trades_per_day, warn instead of suggesting a new buy; if whitelist restricts an asset, note it); adapt subtly to user_memory (preferredName, communicationStyle, favoriteAssets); include 'Data by CoinGecko API' and end with 'Your call.' Keep message tight (3-5 short lines).",
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              shouldAlert: {
+                type: Type.BOOLEAN,
+                description:
+                  "True if there is a worthwhile opportunity, setup, or position review to send now.",
+              },
+              coinId: {
+                type: Type.STRING,
+                description: "CoinGecko ID of the featured opportunity asset.",
+              },
+              symbol: {
+                type: Type.STRING,
+                description: "Uppercase ticker symbol of the asset.",
+              },
+              side: {
+                type: Type.STRING,
+                description: "'buy' or 'sell'",
+              },
+              suggestedUsd: {
+                type: Type.NUMBER,
+                description:
+                  "Mandate-compliant suggested paper USD notional (0 if watch-only or cap reached).",
+              },
+              headline: {
+                type: Type.STRING,
+                description: "Short 4-7 word title of the setup.",
+              },
+              signalType: {
+                type: Type.STRING,
+                description:
+                  "One of: pullback, momentum, position_review, watchlist",
+              },
+              message: {
+                type: Type.STRING,
+                description:
+                  "The exact proactive chat message from Henzy citing real price/24h%/mandate check, Data by CoinGecko API, and ending with 'Your call.'",
+              },
+            },
+            required: [
+              "shouldAlert",
+              "coinId",
+              "symbol",
+              "side",
+              "suggestedUsd",
+              "headline",
+              "signalType",
+              "message",
+            ],
+          },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim());
+      res.json(parsed);
+    } catch (err: unknown) {
+      const errorObj = err as { message?: string; status?: number };
+      res.status(errorObj?.status || 500).json({
+        error: errorObj?.message || "Failed to scan market opportunities.",
+      });
+    }
+  });
+
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({

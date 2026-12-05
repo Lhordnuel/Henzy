@@ -184,6 +184,15 @@ export interface AuditLogEntry {
   duration_ms: number;
 }
 
+export interface ProactiveOpportunityMeta {
+  coinId: string;
+  symbol: string;
+  side: "buy" | "sell";
+  suggestedUsd: number;
+  headline: string;
+  signalType: "pullback" | "momentum" | "position_review" | "watchlist";
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "henzy";
@@ -191,6 +200,7 @@ export interface ChatMessage {
   timestamp: string;
   toolCalls?: string[];
   isError?: boolean;
+  proactive?: ProactiveOpportunityMeta;
 }
 
 export interface OnboardingProfile {
@@ -275,3 +285,25 @@ export interface HenzyUserMemory {
   learnedFactsCount: number;
   updatedAt: string;
 }
+
+export type DrawingToolType =
+  | "cursor"
+  | "trendline"
+  | "hline"
+  | "fib"
+  | "measure"
+  | "zone";
+
+export interface ChartAnchor {
+  ts: number;
+  price: number;
+}
+
+export interface ChartDrawing {
+  id: string;
+  type: Exclude<DrawingToolType, "cursor">;
+  p1: ChartAnchor;
+  p2?: ChartAnchor;
+  color?: string;
+}
+
