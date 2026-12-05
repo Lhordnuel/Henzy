@@ -1,0 +1,6 @@
+{
+  "name": "Henzy",
+  "description": "Crypto trading coach with a spine and content engine. Paper trading only.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

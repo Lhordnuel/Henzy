@@ -1,0 +1,275 @@
+import { ArrowUp, Loader2, RotateCcw } from "lucide-react";
+import { motion } from "motion/react";
+import { useEffect, useRef, useState } from "react";
+import type { ChatMessage } from "../types/henzy";
+
+interface ChatPanelProps {
+  messages: ChatMessage[];
+  streamingText: string;
+  toolStatus: string | null;
+  isSending: boolean;
+  onSendMessage: (text: string) => void;
+  onClearChat: () => void;
+}
+
+const QUICK_CHIPS = [
+  "Morning brief",
+  "Should I buy SOL?",
+  "Show portfolio",
+  "Draft a post",
+];
+
+function formatInlineSegments(
+  line: string,
+  isUser: boolean
+): React.ReactNode[] {
+  const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong
+          key={idx}
+          className={`font-semibold ${isUser ? "text-black" : "text-white"}`}
+        >
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className={`px-1.5 py-0.5 rounded tabular-nums text-[12px] ${
+            isUser
+              ? "bg-black/10 text-black"
+              : "bg-white/[0.08] text-[#E4E4E7]"
+          }`}
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function FormattedMessageText({
+  text,
+  isUser = false,
+}: {
+  text: string;
+  isUser?: boolean;
+}) {
+  const lines = text.split("\n");
+  return (
+    <div className="space-y-1.5 text-[14px] leading-relaxed">
+      {lines.map((line, i) => {
+        const trimmed = line.trim();
+        if (!trimmed) {
+          return <div key={i} className="h-1" />;
+        }
+        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+          return (
+            <div key={i} className="flex items-start gap-2 pl-1">
+              <span
+                className={`mt-0.5 ${isUser ? "text-black/60" : "text-[#A1A1AA]"}`}
+              >
+                •
+              </span>
+              <span>{formatInlineSegments(trimmed.slice(2), isUser)}</span>
+            </div>
+          );
+        }
+        return <p key={i}>{formatInlineSegments(line, isUser)}</p>;
+      })}
+    </div>
+  );
+}
+
+export function ChatPanel({
+  messages,
+  streamingText,
+  toolStatus,
+  isSending,
+  onSendMessage,
+  onClearChat,
+}: ChatPanelProps) {
+  const [input, setInput] = useState("");
+  const endRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, streamingText, toolStatus]);
+
+  const handleSubmit = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const trimmed = input.trim();
+    if (!trimmed || isSending) return;
+    setInput("");
+    onSendMessage(trimmed);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      handleSubmit();
+    }
+  };
+
+  return (
+    <main className="flex flex-col h-full bg-black min-w-0">
+      {/* Minimal Coach Thread Bar */}
+      <div className="px-4 py-2 border-b border-white/[0.07] flex items-center justify-between gap-2 bg-black/80 backdrop-blur-md">
+        <div className="flex items-center gap-2 text-xs text-[#8E8E98] min-w-0">
+          <span className="font-medium text-[#F4F4F5] shrink-0">Coach</span>
+          <span aria-hidden="true">·</span>
+          <span className="truncate">Mandate-bound paper session</span>
+        </div>
+        {messages.length > 0 && (
+          <button
+            type="button"
+            onClick={onClearChat}
+            disabled={isSending}
+            aria-label="Reset conversation"
+            className="min-h-[34px] px-2.5 rounded-lg text-xs text-[#8E8E98] hover:text-white hover:bg-white/[0.06] flex items-center gap-1.5 transition-colors disabled:opacity-40 whitespace-nowrap"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>New</span>
+          </button>
+        )}
+      </div>
+
+      {/* Scrollable Message Thread */}
+      <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3.5">
+        {messages.length === 0 && !isSending && (
+          <div className="max-w-md mx-auto my-6 rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-5 space-y-3">
+            <h2 className="text-base font-semibold tracking-tight text-white">
+              Discipline first. Content second.
+            </h2>
+            <p className="text-xs text-[#A1A1AA] leading-relaxed">
+              Ask for a morning brief, pitch a paper trade against your mandate, run a 7-day momentum backtest, or paste 2–3 past posts in Studio so Henzy drafts in your voice.
+            </p>
+            <div className="pt-3 border-t border-white/[0.07] space-y-1.5 text-xs text-[#8E8E98]">
+              <div>• $10,000 virtual cash · 0.1% fee + 0.1% slippage</div>
+              <div>• Code-enforced mandate checks before every trade</div>
+              <div>• Live market data · Data by CoinGecko API</div>
+            </div>
+          </div>
+        )}
+
+        {messages.map((msg) => {
+          const isUser = msg.role === "user";
+          return (
+            <motion.div
+              key={msg.id}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              className={`flex ${isUser ? "justify-end" : "justify-start"}`}
+            >
+              <div
+                className={`max-w-[86%] sm:max-w-[78%] px-4 py-3 ${
+                  isUser
+                    ? "bg-[#F4F4F5] text-[#050507] rounded-2xl rounded-br-sm"
+                    : msg.isError
+                      ? "bg-red-500/10 border border-red-500/30 text-red-200 rounded-2xl rounded-bl-sm"
+                      : "bg-[#0D0D11] border border-white/[0.09] text-[#F4F4F5] rounded-2xl rounded-bl-sm"
+                }`}
+              >
+                <FormattedMessageText text={msg.text} isUser={isUser} />
+
+                <div
+                  className={`mt-2 pt-1.5 border-t flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] ${
+                    isUser
+                      ? "border-black/10 text-black/60"
+                      : "border-white/[0.07] text-[#71717A]"
+                  }`}
+                >
+                  <span className="tabular-nums tabular-nums">
+                    {new Date(msg.timestamp).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </span>
+                  {msg.toolCalls && msg.toolCalls.length > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums truncate max-w-[230px]">
+                        {Array.from(new Set(msg.toolCalls)).join(", ")}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </motion.div>
+          );
+        })}
+
+        {/* Active Streaming Bubble */}
+        {isSending && (
+          <div className="flex justify-start">
+            <div className="max-w-[86%] sm:max-w-[78%] px-4 py-3 bg-[#0D0D11] border border-white/[0.09] text-[#F4F4F5] rounded-2xl rounded-bl-sm space-y-2">
+              {toolStatus && (
+                <div className="flex items-center gap-2 text-xs text-[#D4D4D8] tabular-nums">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-white" />
+                  <span>{toolStatus}</span>
+                </div>
+              )}
+
+              {streamingText ? (
+                <FormattedMessageText text={streamingText} />
+              ) : (
+                !toolStatus && (
+                  <div className="flex items-center gap-2 text-xs text-[#8E8E98]">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Thinking...</span>
+                  </div>
+                )
+              )}
+            </div>
+          </div>
+        )}
+
+        <div ref={endRef} />
+      </div>
+
+      {/* Thumb-Zone Quick Chips + Composer */}
+      <div className="border-t border-white/[0.08] bg-black/95 backdrop-blur-xl px-3 pt-2.5 pb-3 space-y-2.5">
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+          {QUICK_CHIPS.map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              disabled={isSending}
+              onClick={() => onSendMessage(chip)}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#0E0E12] hover:bg-[#18181F] border border-white/[0.1] hover:border-white/25 text-xs font-medium text-[#E4E4E7] active:scale-95 transition-all whitespace-nowrap shrink-0 disabled:opacity-40"
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
+
+        <form onSubmit={handleSubmit} className="flex items-end gap-2">
+          <textarea
+            rows={1}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            disabled={isSending}
+            placeholder="Message Henzy..."
+            className="flex-1 resize-none rounded-2xl bg-[#0C0C10] border border-white/[0.12] px-4 py-3 text-sm text-white placeholder:text-[#71717A] focus:outline-none focus:border-white/35 max-h-32 min-h-[46px] transition-colors"
+          />
+          <button
+            type="submit"
+            disabled={isSending || !input.trim()}
+            aria-label="Send message"
+            className="h-[46px] w-[46px] sm:w-auto sm:px-4 rounded-2xl bg-[#F4F4F5] hover:bg-white text-black font-semibold text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all disabled:opacity-30 disabled:hover:bg-[#F4F4F5] shrink-0 whitespace-nowrap"
+          >
+            <ArrowUp className="w-4 h-4 stroke-[2.25]" />
+            <span className="hidden sm:inline">Send</span>
+          </button>
+        </form>
+      </div>
+    </main>
+  );
+}

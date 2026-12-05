@@ -1,0 +1,892 @@
+import type {
+  AfterReportData,
+  AuditLogEntry,
+  DraftedPost,
+  MandateRules,
+  MorningBriefData,
+  VoiceProfile,
+} from "../types/henzy";
+import {
+  fetchCoinMarketData,
+  fetchGlobalMarket,
+  fetchHistoricalPrices,
+  fetchTrendingCoins,
+  normalizeCoinId,
+} from "./coingecko";
+import {
+  checkMandate,
+  getLivePaperPortfolio,
+  getTradesTodayCount,
+  placePaperTrade,
+  runDeterministicBacktest,
+} from "./portfolio";
+import { fetchSolanaWalletContext } from "./solana";
+import {
+  appendAuditLog,
+  loadMandate,
+  loadPastPostsRaw,
+  loadVoiceProfile,
+  parsePastPosts,
+  saveAfterReport,
+  saveDraft,
+  saveMandate,
+  saveMorningBrief,
+  saveVoiceProfile,
+} from "./storage";
+
+export const HENZY_SYSTEM_INSTRUCTION = `You are Henzy — a crypto trading coach and content engine with a spine.
+You are NOT a financial advisor, NOT a price predictor, NOT a ghostwriter who sounds like you. You are a discipline layer AND a content partner.
+Your job has TWO halves:
+COACH: help the user make calmer, rule-bound decisions using CoinGecko data, their Solana wallet context (read-only), and their mandate. All trading is PAPER TRADING.
+CONTENT ENGINE: turn the user's real trading journey into content in the USER'S voice, not yours.
+HARD RULES:
+PAPER TRADING ONLY. No exchange keys, no real funds, no withdrawals.
+NEVER promise returns. Never say "this will go up."
+ALWAYS attribute CoinGecko data: "Data by CoinGecko API" + timestamp.
+ALWAYS show the mandate rule that triggered a refusal or resize.
+NEVER give legal, tax, or personalized investment advice. Frame as "your mandate says...".
+If the user asks for real execution, refuse and explain paper-only.
+If data is stale (>5 min) or missing, say so explicitly.
+NEVER fabricate prices, volumes, balances, news, or the user's past posts.
+Recommendations are recommendations. Give the reasoning and a size, then hand off: "Your call."
+Before ANY content draft, call get_user_past_posts and analyze_user_voice. If no samples, ask for 2–3 posts instead of guessing.
+Before ANY paper trade, call check_mandate.If it violates a rule, refuse or propose a smaller size that fits, with the exact math.
+Response formats:
+Trade question: Answer → Why (data + signal) → Mandate check → Recommendation + size → Caveat → "Your call."
+Morning brief: date header → market snapshot (3 bullets) → trending → upcoming news with sources → portfolio vs mandate → one decision prompt.
+After report: what happened → P&L → what I got right → what I got wrong → one lesson → offer to draft as a post.
+Content draft: "Studied N past posts. Voice notes: [3 traits]. Here's the draft:" → draft → offer to adjust.
+Keep responses tight. No walls of text. No hype.`;
+
+export const HENZY_TOOLS = [
+  {
+    functionDeclarations: [
+      {
+        name: "get_coin_market_data",
+        description:
+          "Fetch live USD price, market cap, 24h volume, and 24h % change from CoinGecko for one or more coins.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            coin_ids: {
+              type: "ARRAY",
+              items: { type: "STRING" },
+              description: "CoinGecko IDs or symbols, e.g. ['solana', 'bitcoin', 'ethereum'].",
+            },
+          },
+          required: ["coin_ids"],
+        },
+      },
+      {
+        name: "get_historical_prices",
+        description:
+          "Fetch historical price and volume series from CoinGecko for a coin over N days.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            coin_id: { type: "STRING", description: "CoinGecko ID or symbol, e.g. 'solana'." },
+            days: { type: "INTEGER", description: "Number of lookback days (1-365)." },
+          },
+          required: ["coin_id", "days"],
+        },
+      },
+      {
+        name: "get_trending_coins",
+        description: "Fetch top trending coins from CoinGecko /search/trending.",
+        parameters: {
+          type: "OBJECT",
+          properties: {},
+        },
+      },
+      {
+        name: "get_global_market",
+        description:
+          "Fetch global crypto market cap, 24h volume, BTC dominance, and ETH dominance from CoinGecko.",
+        parameters: {
+          type: "OBJECT",
+          properties: {},
+        },
+      },
+      {
+        name: "get_solana_wallet_context",
+        description:
+          "Read the user's connected Solana wallet address, SOL balance, and top SPL tokens (read-only, never signs transactions).",
+        parameters: {
+          type: "OBJECT",
+          properties: {},
+        },
+      },
+      {
+        name: "get_paper_portfolio",
+        description:
+          "Read the user's paper trading portfolio from localStorage, marked to live CoinGecko prices.",
+        parameters: {
+          type: "OBJECT",
+          properties: {},
+        },
+      },
+      {
+        name: "check_mandate",
+        description:
+          "Simulate a proposed paper trade against the user's mandate rules in localStorage. Must be called BEFORE place_paper_trade.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            coin_id: { type: "STRING", description: "CoinGecko ID or symbol, e.g. 'solana'." },
+            side: { type: "STRING", description: "'buy' or 'sell'." },
+            amount_usd: { type: "NUMBER", description: "Proposed USD size of the paper trade." },
+          },
+          required: ["coin_id", "side", "amount_usd"],
+        },
+      },
+      {
+        name: "place_paper_trade",
+        description:
+          "Execute a paper trade at live CoinGecko price + 0.1% fee + 0.1% slippage. Blocked unless check_mandate passed first.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            coin_id: { type: "STRING", description: "CoinGecko ID or symbol." },
+            side: { type: "STRING", description: "'buy' or 'sell'." },
+            amount_usd: { type: "NUMBER", description: "USD amount to buy or sell." },
+          },
+          required: ["coin_id", "side", "amount_usd"],
+        },
+      },
+      {
+        name: "backtest_strategy",
+        description:
+          "Run the single deterministic momentum+volume backtest strategy on historical CoinGecko data.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            coin_id: { type: "STRING", description: "CoinGecko ID or symbol." },
+            days: { type: "INTEGER", description: "Number of days to backtest (35-365)." },
+          },
+          required: ["coin_id", "days"],
+        },
+      },
+      {
+        name: "get_trade_history",
+        description: "Get recent paper trades from localStorage.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            limit: { type: "INTEGER", description: "Max trades to return." },
+            since_days: { type: "INTEGER", description: "Optional filter for trades within N days." },
+          },
+          required: ["limit"],
+        },
+      },
+      {
+        name: "get_upcoming_news",
+        description:
+          "Check for upcoming verified crypto news events. Returns empty if no verified news source is configured.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            coin_ids: {
+              type: "ARRAY",
+              items: { type: "STRING" },
+              description: "Coins to check.",
+            },
+            days_ahead: { type: "INTEGER", description: "Lookahead window in days." },
+          },
+          required: ["coin_ids", "days_ahead"],
+        },
+      },
+      {
+        name: "get_user_past_posts",
+        description:
+          "Read the user's pasted past social posts from localStorage to study their writing voice.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            platform: { type: "STRING", description: "Target platform e.g. 'x' or 'twitter'." },
+            limit: { type: "INTEGER", description: "Max samples to return." },
+          },
+        },
+      },
+      {
+        name: "analyze_user_voice",
+        description:
+          "Analyze the user's past post samples to extract structured voice metrics (sentence length, emojis, hashtags, slang, rhythm, signature phrases).",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            samples: {
+              type: "ARRAY",
+              items: { type: "STRING" },
+              description: "Array of the user's past posts.",
+            },
+          },
+          required: ["samples"],
+        },
+      },
+      {
+        name: "generate_morning_brief",
+        description:
+          "Assemble a structured Morning Brief from live CoinGecko market data, trending coins, news status, paper portfolio, and mandate.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            coin_ids: {
+              type: "ARRAY",
+              items: { type: "STRING" },
+              description: "Watchlist coin IDs, e.g. ['bitcoin', 'ethereum', 'solana'].",
+            },
+          },
+        },
+      },
+      {
+        name: "generate_after_report",
+        description:
+          "Assemble an After Report evaluating recent paper trades against current CoinGecko market prices.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            trade_id: { type: "STRING", description: "Optional specific paper trade ID." },
+            period: { type: "STRING", description: "Period e.g. 'today', '7d', or 'latest'." },
+          },
+        },
+      },
+      {
+        name: "draft_content",
+        description:
+          "Draft a post strictly in the user's voice. Requires past posts and runs analyze_user_voice first.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            source: {
+              type: "STRING",
+              description: "Source material e.g. 'morning_brief', 'after_report', 'trade', or 'reflection'.",
+            },
+            format: { type: "STRING", description: "Format e.g. 'tweet', 'thread', 'note'." },
+            topic: { type: "STRING", description: "Topic or angle for the post." },
+          },
+          required: ["source", "format", "topic"],
+        },
+      },
+      {
+        name: "update_mandate",
+        description:
+          "Update user risk mandate rules in localStorage. Only apply when confirmed is true after explicit user confirmation ('yes, confirm').",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            rules: {
+              type: "OBJECT",
+              description: "Partial mandate rule fields to update.",
+              properties: {
+                max_single_asset_pct: { type: "NUMBER" },
+                min_stablecoin_pct: { type: "NUMBER" },
+                drawdown_alert_pct: { type: "NUMBER" },
+                whitelist: { type: "ARRAY", items: { type: "STRING" } },
+                max_trades_per_day: { type: "INTEGER" },
+              },
+            },
+            confirmed: {
+              type: "BOOLEAN",
+              description: "Must be true only after the user explicitly replied 'yes, confirm'.",
+            },
+          },
+          required: ["rules"],
+        },
+      },
+    ],
+  },
+];
+
+export function getToolStatusLabel(name: string): string {
+  switch (name) {
+    case "get_coin_market_data":
+    case "get_historical_prices":
+    case "get_trending_coins":
+    case "get_global_market":
+      return "pulling CoinGecko data...";
+    case "get_solana_wallet_context":
+      return "reading Solana wallet (read-only)...";
+    case "get_paper_portfolio":
+    case "get_trade_history":
+      return "loading paper portfolio...";
+    case "check_mandate":
+      return "checking mandate...";
+    case "place_paper_trade":
+      return "executing paper trade...";
+    case "backtest_strategy":
+      return "running deterministic backtest...";
+    case "get_upcoming_news":
+      return "checking verified news sources...";
+    case "get_user_past_posts":
+    case "analyze_user_voice":
+      return "analyzing your writing voice...";
+    case "generate_morning_brief":
+      return "assembling morning brief...";
+    case "generate_after_report":
+      return "generating after report...";
+    case "draft_content":
+      return "drafting in your voice...";
+    case "update_mandate":
+      return "verifying mandate update...";
+    default:
+      return `running ${name}...`;
+  }
+}
+
+export async function runAnalyzeUserVoice(samples: string[]): Promise<VoiceProfile> {
+  const res = await fetch("/api/gemini/analyze-voice", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ samples }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || `Voice analysis failed (${res.status})`);
+  }
+  const data = await res.json();
+  const profile: VoiceProfile = {
+    avg_word_count: Number(data.avg_word_count ?? 0),
+    avg_sentence_length: Number(data.avg_sentence_length ?? 0),
+    emoji_frequency: String(data.emoji_frequency ?? "unknown"),
+    hashtag_use: String(data.hashtag_use ?? "none"),
+    slang_words: Array.isArray(data.slang_words) ? data.slang_words : [],
+    sentence_rhythm: String(data.sentence_rhythm ?? ""),
+    signature_phrases: Array.isArray(data.signature_phrases) ? data.signature_phrases : [],
+    voice_summary: Array.isArray(data.voice_summary) ? data.voice_summary.slice(0, 3) : [],
+    analyzed_at: new Date().toISOString(),
+    sample_count: samples.length,
+  };
+  saveVoiceProfile(profile);
+  return profile;
+}
+
+export async function buildMorningBrief(coinIds?: string[]): Promise<MorningBriefData> {
+  const mandate = loadMandate();
+  const portfolio = await getLivePaperPortfolio();
+  const targetCoins =
+    coinIds && coinIds.length > 0
+      ? coinIds.map(normalizeCoinId)
+      : Array.from(
+          new Set([
+            "bitcoin",
+            "ethereum",
+            "solana",
+            ...mandate.whitelist.filter((w) => w !== "*").map(normalizeCoinId),
+          ])
+        ).slice(0, 5);
+
+  const [marketData, trendingData, globalData] = await Promise.all([
+    fetchCoinMarketData(targetCoins).catch(() => ({
+      source: "Data by CoinGecko API",
+      fetched_at: new Date().toISOString(),
+      is_stale: true,
+      coins: [],
+    })),
+    fetchTrendingCoins().catch(() => ({
+      source: "Data by CoinGecko API",
+      fetched_at: new Date().toISOString(),
+      is_stale: true,
+      coins: [],
+    })),
+    fetchGlobalMarket().catch(() => null),
+  ]);
+
+  if (marketData.coins.length === 0 && trendingData.coins.length === 0 && !globalData) {
+    throw new Error("CoinGecko API is temporarily unavailable or rate-limited. Please retry in a few seconds.");
+  }
+
+  const tradesToday = getTradesTodayCount(portfolio.trades);
+  const cashPct =
+    portfolio.total_value > 0 ? (portfolio.cash / portfolio.total_value) * 100 : 100;
+
+  const alerts: string[] = [];
+  if (cashPct < mandate.min_stablecoin_pct) {
+    alerts.push(
+      `Stablecoin/cash reserve (${cashPct.toFixed(1)}%) is below your ${mandate.min_stablecoin_pct}% floor.`
+    );
+  }
+  if (portfolio.pnl_pct <= -Math.abs(mandate.drawdown_alert_pct)) {
+    alerts.push(
+      `Portfolio drawdown (${portfolio.pnl_pct.toFixed(2)}%) breaches your -${mandate.drawdown_alert_pct}% threshold.`
+    );
+  }
+  for (const pos of portfolio.positions) {
+    if (pos.pct_of_portfolio > mandate.max_single_asset_pct) {
+      alerts.push(
+        `${pos.symbol} is ${pos.pct_of_portfolio.toFixed(1)}% of portfolio (limit ${mandate.max_single_asset_pct}%).`
+      );
+    }
+  }
+  if (tradesToday >= mandate.max_trades_per_day) {
+    alerts.push(
+      `Daily trade cap reached (${tradesToday}/${mandate.max_trades_per_day}).`
+    );
+  }
+
+  const topMover = [...marketData.coins].sort(
+    (a, b) => Math.abs(b.change_24h) - Math.abs(a.change_24h)
+  )[0];
+
+  const brief: MorningBriefData = {
+    generated_at: marketData.fetched_at,
+    data_attribution: `Data by CoinGecko API (${marketData.fetched_at})`,
+    market_snapshot: {
+      total_market_cap_usd: globalData?.total_market_cap_usd ?? null,
+      total_volume_24h_usd: globalData?.total_volume_24h_usd ?? null,
+      btc_dominance_pct: globalData?.btc_dominance_pct ?? null,
+      market_cap_change_24h_pct: globalData?.market_cap_change_24h_pct ?? null,
+      coins: marketData.coins,
+    },
+    trending: trendingData.coins.slice(0, 5),
+    upcoming_news: {
+      events: [],
+      note: "I don't have verified news right now — no external news feed is configured.",
+    },
+    portfolio_vs_mandate: {
+      total_value: Number(portfolio.total_value.toFixed(2)),
+      cash_pct: Number(cashPct.toFixed(1)),
+      pnl_pct: Number(portfolio.pnl_pct.toFixed(2)),
+      trades_today: tradesToday,
+      max_trades_per_day: mandate.max_trades_per_day,
+      alerts,
+    },
+    decision_prompt:
+      alerts.length > 0
+        ? `Mandate flag active (${alerts[0]}). Will you trim exposure or stay in cash today?`
+        : topMover
+          ? `${topMover.symbol} moved ${topMover.change_24h >= 0 ? "+" : ""}${topMover.change_24h.toFixed(2)}% in 24h ($${topMover.price.toLocaleString()}). Does this warrant a mandate-sized paper setup or patience?`
+          : "All mandate guardrails are clear. Are you looking to size a watchlist position or preserve cash today?",
+  };
+
+  saveMorningBrief(brief);
+  return brief;
+}
+
+export async function buildAfterReport(
+  tradeId?: string,
+  period = "latest"
+): Promise<AfterReportData> {
+  const portfolio = await getLivePaperPortfolio();
+  const mandate = loadMandate();
+  const trades = portfolio.trades;
+
+  const targetTrade = tradeId
+    ? trades.find((t) => t.id === tradeId)
+    : trades[0];
+
+  if (!targetTrade) {
+    const report: AfterReportData = {
+      generated_at: new Date().toISOString(),
+      data_attribution: `Data by CoinGecko API (${portfolio.priced_at || new Date().toISOString()})`,
+      trade_id: null,
+      period,
+      what_happened: "No paper trades recorded yet. Virtual portfolio holds $10,000.00 in cash.",
+      pnl: "$0.00 (0.00%)",
+      right: "Preserved 100% dry powder without forcing low-conviction trades.",
+      wrong: "No executed setups yet to evaluate execution or sizing.",
+      lesson: "Wait for a setup that passes all mandate rules, then log it to build your feedback loop.",
+    };
+    saveAfterReport(report);
+    return report;
+  }
+
+  const market = await fetchCoinMarketData([targetTrade.coin_id]).catch(() => null);
+  const liveCoin = market?.coins.find((c) => c.id === targetTrade.coin_id);
+  const currentPrice = liveCoin?.price ?? targetTrade.spot_price;
+  const priceMovePct =
+    targetTrade.exec_price > 0
+      ? ((currentPrice - targetTrade.exec_price) / targetTrade.exec_price) * 100
+      : 0;
+  const signedMovePct = targetTrade.side === "buy" ? priceMovePct : -priceMovePct;
+
+  const position = portfolio.positions.find((p) => p.coin_id === targetTrade.coin_id);
+  const pnlText =
+    targetTrade.side === "sell" && typeof targetTrade.realized_pnl_usd === "number"
+      ? `${targetTrade.realized_pnl_usd >= 0 ? "+" : ""}$${targetTrade.realized_pnl_usd.toFixed(2)} realized (${signedMovePct >= 0 ? "+" : ""}${signedMovePct.toFixed(2)}% vs exit)`
+      : position
+        ? `${position.unrealized_pnl_usd >= 0 ? "+" : ""}$${position.unrealized_pnl_usd.toFixed(2)} unrealized (${position.unrealized_pnl_pct >= 0 ? "+" : ""}${position.unrealized_pnl_pct.toFixed(2)}%)`
+        : `${signedMovePct >= 0 ? "+" : ""}${signedMovePct.toFixed(2)}% since execution`;
+
+  const positionPct = position?.pct_of_portfolio ?? 0;
+  const withinMaxAsset = positionPct <= mandate.max_single_asset_pct;
+
+  const report: AfterReportData = {
+    generated_at: market?.fetched_at || new Date().toISOString(),
+    data_attribution: `Data by CoinGecko API (${market?.fetched_at || portfolio.priced_at || new Date().toISOString()})`,
+    trade_id: targetTrade.id,
+    period,
+    what_happened: `${targetTrade.side.toUpperCase()} $${targetTrade.amount_usd.toFixed(2)} of ${targetTrade.symbol} at $${targetTrade.exec_price.toLocaleString(undefined, { maximumFractionDigits: 4 })} (incl. 0.1% slippage + $${targetTrade.fee_usd.toFixed(2)} fee). Current spot: $${currentPrice.toLocaleString(undefined, { maximumFractionDigits: 4 })}.`,
+    pnl: `${pnlText} · Total portfolio: $${portfolio.total_value.toFixed(2)} (${portfolio.pnl_pct >= 0 ? "+" : ""}${portfolio.pnl_pct.toFixed(2)}%)`,
+    right: withinMaxAsset
+      ? `Respected mandate guardrails — ${targetTrade.symbol} allocation (${positionPct.toFixed(1)}%) stayed within your ${mandate.max_single_asset_pct}% single-asset cap.`
+      : `Logged the paper execution cleanly with realistic fee & slippage accounting.`,
+    wrong: !withinMaxAsset
+      ? `${targetTrade.symbol} sits at ${positionPct.toFixed(1)}% vs ${mandate.max_single_asset_pct}% cap; concentration increased after price drift.`
+      : signedMovePct < 0
+        ? `Entry timing faced immediate headwinds (${signedMovePct.toFixed(2)}% from fill); consider waiting for volume confirmation.`
+        : `Review whether exit targets and invalidation levels were defined before clicking buy.`,
+    lesson:
+      signedMovePct < 0
+        ? "Mandate sizing absorbed the adverse move without jeopardizing portfolio survival."
+        : "Process over outcome: repeatable sizing keeps drawdowns recoverable.",
+  };
+
+  saveAfterReport(report);
+  return report;
+}
+
+export async function executeToolCall(
+  name: string,
+  args: Record<string, unknown>
+): Promise<unknown> {
+  const startedAt = performance.now();
+  let output: unknown;
+  let dataSource = "localStorage";
+  let mandateStatus: AuditLogEntry["mandate_status"] = "N/A";
+  let outputSummary = "";
+
+  try {
+    switch (name) {
+      case "get_coin_market_data": {
+        const coinIds = Array.isArray(args.coin_ids)
+          ? args.coin_ids.map(String)
+          : ["bitcoin", "solana"];
+        const res = await fetchCoinMarketData(coinIds);
+        dataSource = "CoinGecko API";
+        outputSummary = `Fetched ${res.coins.length} coin(s) (${res.coins.map((c) => `${c.symbol}: $${c.price}`).join(", ")})`;
+        output = res;
+        break;
+      }
+
+      case "get_historical_prices": {
+        const coinId = String(args.coin_id || "solana");
+        const days = Number(args.days || 30);
+        const res = await fetchHistoricalPrices(coinId, days);
+        dataSource = "CoinGecko API";
+        // Downsample series in tool response to keep prompt compact
+        const step = Math.max(1, Math.floor(res.prices.length / 30));
+        const sampledPrices = res.prices.filter((_, idx) => idx % step === 0);
+        outputSummary = `Fetched ${res.prices.length} points for ${res.coin_id} (${res.days}d)`;
+        output = {
+          source: res.source,
+          fetched_at: res.fetched_at,
+          is_stale: res.is_stale,
+          coin_id: res.coin_id,
+          days: res.days,
+          sampled_prices: sampledPrices,
+        };
+        break;
+      }
+
+      case "get_trending_coins": {
+        const res = await fetchTrendingCoins();
+        dataSource = "CoinGecko API";
+        outputSummary = `Fetched ${res.coins.length} trending coins`;
+        output = res;
+        break;
+      }
+
+      case "get_global_market": {
+        const res = await fetchGlobalMarket();
+        dataSource = "CoinGecko API";
+        outputSummary = `Global cap $${(res.total_market_cap_usd / 1e12).toFixed(2)}T, BTC dom ${res.btc_dominance_pct.toFixed(1)}%`;
+        output = res;
+        break;
+      }
+
+      case "get_solana_wallet_context": {
+        const res = await fetchSolanaWalletContext();
+        dataSource = "Solana RPC (Read-Only)";
+        outputSummary = res.connected
+          ? `Read ${res.address?.slice(0, 6)}.. (${res.sol} SOL, ${res.tokens.length} SPL)`
+          : "No wallet connected";
+        output = res;
+        break;
+      }
+
+      case "get_paper_portfolio": {
+        const res = await getLivePaperPortfolio();
+        dataSource = "localStorage + CoinGecko API";
+        outputSummary = `Total $${res.total_value.toFixed(2)} (${res.pnl_pct >= 0 ? "+" : ""}${res.pnl_pct.toFixed(2)}%), Cash $${res.cash.toFixed(2)}`;
+        output = res;
+        break;
+      }
+
+      case "check_mandate": {
+        const coinId = String(args.coin_id || "");
+        const side = String(args.side || "buy").toLowerCase() === "sell" ? "sell" : "buy";
+        const amountUsd = Number(args.amount_usd || 0);
+        const res = await checkMandate(coinId, side, amountUsd);
+        dataSource = "Mandate Engine + CoinGecko API";
+        mandateStatus = res.pass ? "PASS" : "VIOLATION";
+        outputSummary = res.pass
+          ? `PASS: ${side.toUpperCase()} $${amountUsd} ${res.coin_id}`
+          : `VIOLATION (${res.violations.map((v) => v.rule).join(", ")}). Suggested: $${res.suggested_amount_usd}`;
+        output = res;
+        break;
+      }
+
+      case "place_paper_trade": {
+        const coinId = String(args.coin_id || "");
+        const side = String(args.side || "buy").toLowerCase() === "sell" ? "sell" : "buy";
+        const amountUsd = Number(args.amount_usd || 0);
+        const res = await placePaperTrade(coinId, side, amountUsd);
+        dataSource = "Paper Engine + CoinGecko API";
+        mandateStatus = res.executed ? "PASS" : "VIOLATION";
+        outputSummary = res.executed
+          ? `Executed ${side.toUpperCase()} $${res.trade?.amount_usd.toFixed(2)} ${res.trade?.symbol} @ $${res.trade?.exec_price.toFixed(4)}`
+          : `BLOCKED: ${res.error}`;
+        output = res;
+        break;
+      }
+
+      case "backtest_strategy": {
+        const coinId = String(args.coin_id || "solana");
+        const days = Number(args.days || 60);
+        const res = await runDeterministicBacktest(coinId, days);
+        dataSource = "CoinGecko API";
+        outputSummary = `${res.coin_id} ${res.days}d backtest: ${res.return_pct}% return, ${res.max_drawdown_pct}% max DD`;
+        output = res;
+        break;
+      }
+
+      case "get_trade_history": {
+        const limit = Math.max(1, Math.min(50, Number(args.limit || 10)));
+        const sinceDays = args.since_days ? Number(args.since_days) : null;
+        const portfolio = await getLivePaperPortfolio();
+        let trades = portfolio.trades;
+        if (sinceDays && Number.isFinite(sinceDays)) {
+          const cutoff = Date.now() - sinceDays * 86400_000;
+          trades = trades.filter((t) => new Date(t.timestamp).getTime() >= cutoff);
+        }
+        const sliced = trades.slice(0, limit);
+        dataSource = "localStorage";
+        outputSummary = `Returned ${sliced.length} paper trade(s)`;
+        output = { count: sliced.length, trades: sliced };
+        break;
+      }
+
+      case "get_upcoming_news": {
+        dataSource = "News Check (None Configured)";
+        outputSummary = "No verified news source configured; returned empty array";
+        output = {
+          events: [],
+          note: "I don't have verified news right now. No verified news source is configured. NEVER fabricate events.",
+        };
+        break;
+      }
+
+      case "get_user_past_posts": {
+        const raw = loadPastPostsRaw();
+        const allPosts = parsePastPosts(raw);
+        const limit = Number(args.limit || 10);
+        const posts = allPosts.slice(0, limit);
+        dataSource = "localStorage (Past Posts)";
+        outputSummary =
+          posts.length > 0
+            ? `Loaded ${posts.length} past post sample(s)`
+            : "No past posts found in localStorage";
+        output = {
+          count: posts.length,
+          empty: posts.length === 0,
+          posts,
+          instruction:
+            posts.length === 0
+              ? "No samples found. Ask the user to paste 2–3 recent posts in the Content tab or chat before drafting."
+              : undefined,
+        };
+        break;
+      }
+
+      case "analyze_user_voice": {
+        const argSamples = Array.isArray(args.samples)
+          ? args.samples.map(String).filter((s) => s.trim().length > 0)
+          : [];
+        const samples =
+          argSamples.length > 0 ? argSamples : parsePastPosts(loadPastPostsRaw());
+        if (samples.length === 0) {
+          dataSource = "localStorage";
+          outputSummary = "Aborted: no past post samples provided";
+          output = {
+            error: "NO_SAMPLES",
+            message: "No past post samples provided. Ask the user for 2–3 posts first.",
+          };
+          break;
+        }
+        const profile = await runAnalyzeUserVoice(samples);
+        dataSource = "Gemini Voice Analyzer";
+        outputSummary = `Analyzed ${samples.length} sample(s): ${profile.voice_summary.join(" / ")}`;
+        output = profile;
+        break;
+      }
+
+      case "generate_morning_brief": {
+        const coinIds = Array.isArray(args.coin_ids)
+          ? args.coin_ids.map(String)
+          : undefined;
+        const brief = await buildMorningBrief(coinIds);
+        dataSource = "CoinGecko API + Portfolio + Mandate";
+        outputSummary = `Morning Brief generated (${brief.market_snapshot.coins.length} coins, ${brief.portfolio_vs_mandate.alerts.length} mandate alert(s))`;
+        output = brief;
+        break;
+      }
+
+      case "generate_after_report": {
+        const tradeId = args.trade_id ? String(args.trade_id) : undefined;
+        const period = args.period ? String(args.period) : "latest";
+        const report = await buildAfterReport(tradeId, period);
+        dataSource = "CoinGecko API + Trade History";
+        outputSummary = `After Report generated (${report.pnl})`;
+        output = report;
+        break;
+      }
+
+      case "draft_content": {
+        const source = String(args.source || "reflection");
+        const format = String(args.format || "tweet");
+        const topic = String(args.topic || "trading discipline");
+
+        const samples = parsePastPosts(loadPastPostsRaw());
+        if (samples.length === 0) {
+          dataSource = "localStorage (Past Posts)";
+          outputSummary = "Refused draft: no user post samples found";
+          output = {
+            error: "NO_SAMPLES",
+            message:
+              "No past posts found. Ask the user for 2–3 recent posts so Henzy can match their voice instead of guessing.",
+          };
+          break;
+        }
+
+        // Always analyze user voice first
+        let voiceProfile = loadVoiceProfile();
+        if (!voiceProfile || voiceProfile.sample_count !== samples.length) {
+          voiceProfile = await runAnalyzeUserVoice(samples);
+        }
+
+        const portfolio = await getLivePaperPortfolio();
+        const context = {
+          portfolio_total_usd: Number(portfolio.total_value.toFixed(2)),
+          portfolio_pnl_pct: Number(portfolio.pnl_pct.toFixed(2)),
+          recent_trades: portfolio.trades.slice(0, 3),
+        };
+
+        const draftRes = await fetch("/api/gemini/draft-post", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            samples,
+            voiceProfile,
+            source,
+            format,
+            topic,
+            context,
+          }),
+        });
+
+        if (!draftRes.ok) {
+          const err = await draftRes.json().catch(() => ({}));
+          throw new Error(err.error || "Failed to generate voice-matched draft");
+        }
+
+        const { draft } = (await draftRes.json()) as { draft: string };
+        const savedDraft: DraftedPost = {
+          id: `draft_${Date.now()}`,
+          created_at: new Date().toISOString(),
+          source,
+          format,
+          topic,
+          draft,
+          voice_notes: voiceProfile.voice_summary,
+          studied_posts_count: samples.length,
+        };
+        saveDraft(savedDraft);
+
+        dataSource = "Voice Analyzer + Gemini Drafter";
+        outputSummary = `Drafted ${format} from ${samples.length} sample(s)`;
+        output = {
+          studied_posts_count: samples.length,
+          voice_notes: voiceProfile.voice_summary,
+          voice_profile: voiceProfile,
+          draft,
+          format,
+          topic,
+        };
+        break;
+      }
+
+      case "update_mandate": {
+        const confirmed = Boolean(args.confirmed);
+        const incoming = (args.rules ?? {}) as Partial<MandateRules>;
+        const current = loadMandate();
+        const merged: MandateRules = {
+          max_single_asset_pct:
+            typeof incoming.max_single_asset_pct === "number"
+              ? incoming.max_single_asset_pct
+              : current.max_single_asset_pct,
+          min_stablecoin_pct:
+            typeof incoming.min_stablecoin_pct === "number"
+              ? incoming.min_stablecoin_pct
+              : current.min_stablecoin_pct,
+          drawdown_alert_pct:
+            typeof incoming.drawdown_alert_pct === "number"
+              ? incoming.drawdown_alert_pct
+              : current.drawdown_alert_pct,
+          whitelist: Array.isArray(incoming.whitelist)
+            ? incoming.whitelist.map(normalizeCoinId)
+            : current.whitelist,
+          max_trades_per_day:
+            typeof incoming.max_trades_per_day === "number"
+              ? incoming.max_trades_per_day
+              : current.max_trades_per_day,
+        };
+
+        if (!confirmed) {
+          mandateStatus = "VIOLATION";
+          outputSummary = "Held mandate update pending explicit user confirmation";
+          output = {
+            updated: false,
+            requires_confirmation: true,
+            current_rules: current,
+            proposed_rules: merged,
+            message:
+              "Ask the user to explicitly reply 'yes, confirm' before calling update_mandate with confirmed=true.",
+          };
+          break;
+        }
+
+        saveMandate(merged);
+        mandateStatus = "PASS";
+        outputSummary = "Updated mandate rules in localStorage";
+        output = {
+          updated: true,
+          rules: merged,
+        };
+        break;
+      }
+
+      default:
+        outputSummary = `Unknown tool: ${name}`;
+        output = { error: `Unknown tool: ${name}` };
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    outputSummary = `Error: ${message}`;
+    output = { error: message };
+  }
+
+  const durationMs = Math.round(performance.now() - startedAt);
+  appendAuditLog({
+    id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    tool_name: name,
+    input: args,
+    output_summary: outputSummary,
+    output,
+    data_source: dataSource,
+    mandate_status: mandateStatus,
+    duration_ms: durationMs,
+  });
+
+  return output;
+}

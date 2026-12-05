@@ -1,0 +1,190 @@
+export interface MandateRules {
+  max_single_asset_pct: number;
+  min_stablecoin_pct: number;
+  drawdown_alert_pct: number;
+  whitelist: string[];
+  max_trades_per_day: number;
+}
+
+export interface PaperPosition {
+  coin_id: string;
+  symbol: string;
+  qty: number;
+  avg_entry_price: number;
+}
+
+export interface EnrichedPosition extends PaperPosition {
+  current_price: number;
+  amount_usd: number;
+  pct_of_portfolio: number;
+  unrealized_pnl_usd: number;
+  unrealized_pnl_pct: number;
+}
+
+export interface PaperTrade {
+  id: string;
+  timestamp: string;
+  coin_id: string;
+  symbol: string;
+  side: "buy" | "sell";
+  amount_usd: number;
+  spot_price: number;
+  exec_price: number;
+  fee_usd: number;
+  slippage_pct: number;
+  qty: number;
+  realized_pnl_usd?: number;
+}
+
+export interface PaperPortfolio {
+  cash: number;
+  initial_cash: number;
+  positions: PaperPosition[];
+  trades: PaperTrade[];
+}
+
+export interface PortfolioSnapshot {
+  cash: number;
+  initial_cash: number;
+  positions: EnrichedPosition[];
+  total_value: number;
+  pnl_usd: number;
+  pnl_pct: number;
+  trades: PaperTrade[];
+  priced_at: string | null;
+}
+
+export interface MandateViolation {
+  rule: string;
+  current_pct: number | null;
+  proposed_pct: number | null;
+  limit: number | string;
+  detail: string;
+}
+
+export interface MandateCheckResult {
+  pass: boolean;
+  coin_id: string;
+  side: "buy" | "sell";
+  requested_amount_usd: number;
+  violations: MandateViolation[];
+  suggested_amount_usd: number;
+  math_summary: string;
+  checked_at: string;
+}
+
+export interface CoinMarketItem {
+  id: string;
+  symbol: string;
+  name: string;
+  price: number;
+  market_cap: number;
+  volume_24h: number;
+  change_24h: number;
+}
+
+export interface WalletTokenBalance {
+  mint: string;
+  symbol: string;
+  amount: number;
+  decimals: number;
+}
+
+export interface WalletContextData {
+  connected: boolean;
+  address: string | null;
+  sol: number;
+  tokens: WalletTokenBalance[];
+  read_only: true;
+  fetched_at: string;
+  note?: string;
+}
+
+export interface VoiceProfile {
+  avg_word_count: number;
+  avg_sentence_length: number;
+  emoji_frequency: string;
+  hashtag_use: string;
+  slang_words: string[];
+  sentence_rhythm: string;
+  signature_phrases: string[];
+  voice_summary: string[];
+  analyzed_at: string;
+  sample_count: number;
+}
+
+export interface MorningBriefData {
+  generated_at: string;
+  data_attribution: string;
+  market_snapshot: {
+    total_market_cap_usd: number | null;
+    total_volume_24h_usd: number | null;
+    btc_dominance_pct: number | null;
+    market_cap_change_24h_pct: number | null;
+    coins: CoinMarketItem[];
+  };
+  trending: Array<{
+    id: string;
+    symbol: string;
+    name: string;
+    market_cap_rank: number | null;
+    change_24h: number | null;
+  }>;
+  upcoming_news: {
+    events: Array<{ title: string; date: string; source: string }>;
+    note: string;
+  };
+  portfolio_vs_mandate: {
+    total_value: number;
+    cash_pct: number;
+    pnl_pct: number;
+    trades_today: number;
+    max_trades_per_day: number;
+    alerts: string[];
+  };
+  decision_prompt: string;
+}
+
+export interface AfterReportData {
+  generated_at: string;
+  data_attribution: string;
+  trade_id: string | null;
+  period: string;
+  what_happened: string;
+  pnl: string;
+  right: string;
+  wrong: string;
+  lesson: string;
+}
+
+export interface DraftedPost {
+  id: string;
+  created_at: string;
+  source: string;
+  format: string;
+  topic: string;
+  draft: string;
+  voice_notes: string[];
+  studied_posts_count: number;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  tool_name: string;
+  input: Record<string, unknown>;
+  output_summary: string;
+  output: unknown;
+  data_source: string;
+  mandate_status?: "PASS" | "VIOLATION" | "N/A";
+  duration_ms: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "henzy";
+  text: string;
+  timestamp: string;
+  toolCalls?: string[];
+  isError?: boolean;
+}
