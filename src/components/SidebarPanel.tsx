@@ -221,6 +221,21 @@ export function SidebarPanel({
                 ))}
               </div>
             )}
+
+            {portfolio.trades.length > 0 && (
+              <div className="pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-[11px] text-[#71717A]">
+                <span>Latest execution</span>
+                <span className="text-[#D4D4D8] tabular-nums">
+                  {portfolio.trades[0].side.toUpperCase()}{" "}
+                  {portfolio.trades[0].symbol} ·{" "}
+                  {portfolio.trades[0].venue === "jupiter_sim"
+                    ? "Jupiter Sim"
+                    : portfolio.trades[0].venue === "alpaca_paper"
+                      ? "Alpaca Paper"
+                      : "Paper Desk"}
+                </span>
+              </div>
+            )}
           </div>
         </section>
 

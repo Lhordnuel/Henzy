@@ -3,11 +3,20 @@ import type {
   AuditLogEntry,
   ChatMessage,
   DraftedPost,
+  HenzyUserMemory,
   MandateRules,
   MorningBriefData,
+  OnboardingProfile,
   PaperPortfolio,
   VoiceProfile,
 } from "../types/henzy";
+import {
+  hydrateWorkspaceFromFirestore,
+  syncAuditLogToFirestore,
+  syncDraftToFirestore,
+  syncStateDocToFirestore,
+  syncTradeToFirestore,
+} from "./firestoreSync";
 
 const KEYS = {
   PORTFOLIO: "henzy_portfolio_v1",
@@ -19,6 +28,8 @@ const KEYS = {
   AFTER_REPORT: "henzy_after_report_v1",
   AUDIT_LOG: "henzy_audit_log_v1",
   CHAT_MESSAGES: "henzy_chat_messages_v1",
+  ONBOARDING: "henzy_onboarding_v1",
+  USER_MEMORY: "henzy_user_memory_v1",
 } as const;
 
 export const STATE_EVENT = "henzy-state-updated";
@@ -38,8 +49,35 @@ export const DEFAULT_MANDATE: MandateRules = {
   max_single_asset_pct: 25,
   min_stablecoin_pct: 20,
   drawdown_alert_pct: 15,
-  whitelist: ["bitcoin", "ethereum", "solana", "usd-coin", "jupiter-exchange-solana"],
+  whitelist: [
+    "bitcoin",
+    "ethereum",
+    "solana",
+    "usd-coin",
+    "jupiter-exchange-solana",
+  ],
   max_trades_per_day: 3,
+};
+
+export const DEFAULT_ONBOARDING: OnboardingProfile = {
+  tradingGoal: "",
+  contentGoal: "",
+  riskStyle: "",
+  messagesUsed: 0,
+  completed: false,
+  walletVerified: false,
+};
+
+export const DEFAULT_USER_MEMORY: HenzyUserMemory = {
+  tradingBackground: "",
+  communicationStyle: "",
+  likesAndPreferences: [],
+  dislikesOrAvoid: [],
+  memorableExperiences: [],
+  favoriteAssets: [],
+  contentAngles: [],
+  learnedFactsCount: 0,
+  updatedAt: "",
 };
 
 function readJson<T>(key: string, fallback: T): T {
@@ -57,12 +95,40 @@ function writeJson<T>(key: string, value: T) {
   emitStateUpdate();
 }
 
+export function loadOnboarding(): OnboardingProfile {
+  return readJson<OnboardingProfile>(KEYS.ONBOARDING, DEFAULT_ONBOARDING);
+}
+
+export function saveOnboarding(profile: OnboardingProfile) {
+  writeJson(KEYS.ONBOARDING, profile);
+}
+
+export function loadUserMemory(): HenzyUserMemory {
+  return readJson<HenzyUserMemory>(KEYS.USER_MEMORY, DEFAULT_USER_MEMORY);
+}
+
+export function saveUserMemory(memory: HenzyUserMemory) {
+  writeJson(KEYS.USER_MEMORY, memory);
+  void syncStateDocToFirestore("user_memory", memory).catch(() => {});
+}
+
+export function resetUserMemory() {
+  writeJson(KEYS.USER_MEMORY, {
+    ...DEFAULT_USER_MEMORY,
+    updatedAt: new Date().toISOString(),
+  });
+  void syncStateDocToFirestore("user_memory", DEFAULT_USER_MEMORY).catch(
+    () => {}
+  );
+}
+
 export function loadPortfolio(): PaperPortfolio {
   return readJson<PaperPortfolio>(KEYS.PORTFOLIO, DEFAULT_PORTFOLIO);
 }
 
 export function savePortfolio(portfolio: PaperPortfolio) {
   writeJson(KEYS.PORTFOLIO, portfolio);
+  void syncStateDocToFirestore("portfolio", portfolio).catch(() => {});
 }
 
 export function resetPortfolio(): PaperPortfolio {
@@ -73,6 +139,7 @@ export function resetPortfolio(): PaperPortfolio {
     trades: [],
   };
   writeJson(KEYS.PORTFOLIO, fresh);
+  void syncStateDocToFirestore("portfolio", fresh).catch(() => {});
   return fresh;
 }
 
@@ -82,6 +149,7 @@ export function loadMandate(): MandateRules {
 
 export function saveMandate(rules: MandateRules) {
   writeJson(KEYS.MANDATE, rules);
+  void syncStateDocToFirestore("mandate", rules).catch(() => {});
 }
 
 export function loadPastPostsRaw(): string {
@@ -92,9 +160,14 @@ export function loadPastPostsRaw(): string {
   }
 }
 
+let pastPostsSyncTimer: ReturnType<typeof setTimeout> | null = null;
 export function savePastPostsRaw(raw: string) {
   localStorage.setItem(KEYS.PAST_POSTS, raw);
   emitStateUpdate();
+  if (pastPostsSyncTimer) clearTimeout(pastPostsSyncTimer);
+  pastPostsSyncTimer = setTimeout(() => {
+    void syncStateDocToFirestore("past_posts", { raw }).catch(() => {});
+  }, 800);
 }
 
 export function parsePastPosts(raw: string): string[] {
@@ -110,6 +183,9 @@ export function loadVoiceProfile(): VoiceProfile | null {
 
 export function saveVoiceProfile(profile: VoiceProfile | null) {
   writeJson(KEYS.VOICE_PROFILE, profile);
+  if (profile) {
+    void syncStateDocToFirestore("voice_profile", profile).catch(() => {});
+  }
 }
 
 export function loadDrafts(): DraftedPost[] {
@@ -119,6 +195,7 @@ export function loadDrafts(): DraftedPost[] {
 export function saveDraft(draft: DraftedPost) {
   const existing = loadDrafts();
   writeJson(KEYS.DRAFTS, [draft, ...existing].slice(0, 25));
+  void syncDraftToFirestore(draft).catch(() => {});
 }
 
 export function loadMorningBrief(): MorningBriefData | null {
@@ -127,6 +204,7 @@ export function loadMorningBrief(): MorningBriefData | null {
 
 export function saveMorningBrief(brief: MorningBriefData) {
   writeJson(KEYS.MORNING_BRIEF, brief);
+  void syncStateDocToFirestore("morning_brief", brief).catch(() => {});
 }
 
 export function loadAfterReport(): AfterReportData | null {
@@ -135,6 +213,7 @@ export function loadAfterReport(): AfterReportData | null {
 
 export function saveAfterReport(report: AfterReportData) {
   writeJson(KEYS.AFTER_REPORT, report);
+  void syncStateDocToFirestore("after_report", report).catch(() => {});
 }
 
 export function loadAuditLog(): AuditLogEntry[] {
@@ -144,6 +223,7 @@ export function loadAuditLog(): AuditLogEntry[] {
 export function appendAuditLog(entry: AuditLogEntry) {
   const existing = loadAuditLog();
   writeJson(KEYS.AUDIT_LOG, [entry, ...existing].slice(0, 150));
+  void syncAuditLogToFirestore(entry).catch(() => {});
 }
 
 export function clearAuditLog() {
@@ -155,5 +235,94 @@ export function loadChatMessages(): ChatMessage[] {
 }
 
 export function saveChatMessages(messages: ChatMessage[]) {
-  writeJson(KEYS.CHAT_MESSAGES, messages.slice(-60));
+  const trimmed = messages.slice(-60);
+  writeJson(KEYS.CHAT_MESSAGES, trimmed);
+  void syncStateDocToFirestore("chat_session", { messages: trimmed }).catch(
+    () => {}
+  );
+}
+
+export function persistNewTradeRecord(
+  trade: PaperPortfolio["trades"][number]
+) {
+  void syncTradeToFirestore(trade).catch(() => {});
+}
+
+const inFlightHydrations = new Map<string, Promise<void>>();
+
+export async function syncLocalFromFirestore(uid: string): Promise<void> {
+  const existing = inFlightHydrations.get(uid);
+  if (existing) return existing;
+
+  const task = runSyncLocalFromFirestore(uid).finally(() => {
+    inFlightHydrations.delete(uid);
+  });
+  inFlightHydrations.set(uid, task);
+  return task;
+}
+
+async function runSyncLocalFromFirestore(uid: string): Promise<void> {
+  const remote = await hydrateWorkspaceFromFirestore(uid);
+
+  if (remote.portfolio) {
+    const mergedPortfolio: PaperPortfolio = {
+      ...remote.portfolio,
+      trades:
+        remote.trades.length > 0 ? remote.trades : remote.portfolio.trades ?? [],
+    };
+    localStorage.setItem(KEYS.PORTFOLIO, JSON.stringify(mergedPortfolio));
+  } else {
+    await syncStateDocToFirestore("portfolio", loadPortfolio());
+  }
+
+  if (remote.mandate) {
+    localStorage.setItem(KEYS.MANDATE, JSON.stringify(remote.mandate));
+  } else {
+    await syncStateDocToFirestore("mandate", loadMandate());
+  }
+
+  if (typeof remote.pastPostsRaw === "string") {
+    localStorage.setItem(KEYS.PAST_POSTS, remote.pastPostsRaw);
+  } else if (loadPastPostsRaw()) {
+    await syncStateDocToFirestore("past_posts", { raw: loadPastPostsRaw() });
+  }
+
+  if (remote.voiceProfile) {
+    localStorage.setItem(KEYS.VOICE_PROFILE, JSON.stringify(remote.voiceProfile));
+  }
+  if (remote.morningBrief) {
+    localStorage.setItem(
+      KEYS.MORNING_BRIEF,
+      JSON.stringify(remote.morningBrief)
+    );
+  }
+  if (remote.afterReport) {
+    localStorage.setItem(KEYS.AFTER_REPORT, JSON.stringify(remote.afterReport));
+  }
+  if (remote.drafts.length > 0) {
+    localStorage.setItem(KEYS.DRAFTS, JSON.stringify(remote.drafts));
+  }
+  if (remote.auditLogs.length > 0) {
+    localStorage.setItem(KEYS.AUDIT_LOG, JSON.stringify(remote.auditLogs));
+  }
+
+  // Merge onboarding/remote chat messages cleanly
+  if (remote.chatMessages && remote.chatMessages.length > 0) {
+    localStorage.setItem(
+      KEYS.CHAT_MESSAGES,
+      JSON.stringify(remote.chatMessages)
+    );
+  } else if (loadChatMessages().length > 0) {
+    await syncStateDocToFirestore("chat_session", {
+      messages: loadChatMessages(),
+    });
+  }
+
+  if (remote.userMemory) {
+    localStorage.setItem(KEYS.USER_MEMORY, JSON.stringify(remote.userMemory));
+  } else if (loadUserMemory().learnedFactsCount > 0) {
+    await syncStateDocToFirestore("user_memory", loadUserMemory());
+  }
+
+  emitStateUpdate();
 }

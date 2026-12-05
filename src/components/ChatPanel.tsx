@@ -2,6 +2,7 @@ import { ArrowUp, Loader2, RotateCcw } from "lucide-react";
 import { motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import type { ChatMessage } from "../types/henzy";
+import { HenzyAvatar, type HenzyMood } from "./HenzyAvatar";
 
 interface ChatPanelProps {
   messages: ChatMessage[];
@@ -14,6 +15,7 @@ interface ChatPanelProps {
 
 const QUICK_CHIPS = [
   "Morning brief",
+  "Research BONK",
   "Should I buy SOL?",
   "Show portfolio",
   "Draft a post",
@@ -116,14 +118,35 @@ export function ChatPanel({
     }
   };
 
+  const lastMsg = messages[messages.length - 1];
+  const henzyMood: HenzyMood = isSending
+    ? streamingText
+      ? "speaking"
+      : "thinking"
+    : lastMsg?.role === "henzy" &&
+        (lastMsg.isError ||
+          /\b(refus|violat|blocked|rule triggered|outside mandate)\b/i.test(
+            lastMsg.text
+          ))
+      ? "alert"
+      : lastMsg?.role === "henzy" &&
+          /\b(executed|filled|saved|recorded|simulated)\b/i.test(lastMsg.text)
+        ? "success"
+        : "idle";
+
   return (
     <main className="flex flex-col h-full bg-black min-w-0">
       {/* Minimal Coach Thread Bar */}
       <div className="px-4 py-2 border-b border-white/[0.07] flex items-center justify-between gap-2 bg-black/80 backdrop-blur-md">
-        <div className="flex items-center gap-2 text-xs text-[#8E8E98] min-w-0">
-          <span className="font-medium text-[#F4F4F5] shrink-0">Coach</span>
+        <div className="flex items-center gap-2.5 text-xs text-[#8E8E98] min-w-0">
+          <HenzyAvatar mood={henzyMood} size="xs" className="shrink-0" />
+          <span className="font-medium text-[#F4F4F5] shrink-0">Henzy</span>
           <span aria-hidden="true">·</span>
-          <span className="truncate">Mandate-bound paper session</span>
+          <span className="truncate">
+            {isSending
+              ? toolStatus || (streamingText ? "Responding..." : "Thinking...")
+              : "Mandate-bound paper coach"}
+          </span>
         </div>
         {messages.length > 0 && (
           <button
@@ -143,11 +166,19 @@ export function ChatPanel({
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3.5">
         {messages.length === 0 && !isSending && (
           <div className="max-w-md mx-auto my-6 rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-5 space-y-3">
-            <h2 className="text-base font-semibold tracking-tight text-white">
-              Discipline first. Content second.
-            </h2>
+            <div className="flex items-center gap-3.5">
+              <HenzyAvatar mood="idle" size="md" className="shrink-0" />
+              <div>
+                <h2 className="text-base font-semibold tracking-tight text-white">
+                  Discipline first. Content second.
+                </h2>
+                <p className="text-[11px] text-[#8E8E98]">
+                  Learns your style, risk limits, and voice as you chat.
+                </p>
+              </div>
+            </div>
             <p className="text-xs text-[#A1A1AA] leading-relaxed">
-              Ask for a morning brief, pitch a paper trade against your mandate, run a 7-day momentum backtest, or paste 2–3 past posts in Studio so Henzy drafts in your voice.
+              Ask for a morning brief, pitch a paper trade against your mandate, research a Solana meme coin, or paste 2–3 past posts in Studio so Henzy drafts in your voice.
             </p>
             <div className="pt-3 border-t border-white/[0.07] space-y-1.5 text-xs text-[#8E8E98]">
               <div>• $10,000 virtual cash · 0.1% fee + 0.1% slippage</div>
@@ -207,8 +238,13 @@ export function ChatPanel({
 
         {/* Active Streaming Bubble */}
         {isSending && (
-          <div className="flex justify-start">
-            <div className="max-w-[86%] sm:max-w-[78%] px-4 py-3 bg-[#0D0D11] border border-white/[0.09] text-[#F4F4F5] rounded-2xl rounded-bl-sm space-y-2">
+          <div className="flex items-end gap-2 justify-start">
+            <HenzyAvatar
+              mood={streamingText ? "speaking" : "thinking"}
+              size="xs"
+              className="mb-1 shrink-0"
+            />
+            <div className="max-w-[82%] sm:max-w-[76%] px-4 py-3 bg-[#0D0D11] border border-white/[0.09] text-[#F4F4F5] rounded-2xl rounded-bl-sm space-y-2">
               {toolStatus && (
                 <div className="flex items-center gap-2 text-xs text-[#D4D4D8] tabular-nums">
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-white" />

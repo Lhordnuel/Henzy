@@ -7,8 +7,11 @@ import {
 import { WalletModalProvider } from "@solana/wallet-adapter-react-ui";
 import { SolflareWalletAdapter } from "@solana/wallet-adapter-solflare";
 import { clusterApiUrl } from "@solana/web3.js";
+import { onAuthStateChanged, type User } from "firebase/auth";
 import {
+  CandlestickChart,
   LayoutGrid,
+  LogOut,
   MessageSquare,
   ShieldAlert,
   Wallet as WalletIcon,
@@ -16,8 +19,22 @@ import {
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChatPanel } from "./components/ChatPanel";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { LandingView } from "./components/LandingView";
+import { OnboardingChat } from "./components/OnboardingChat";
 import { SidebarPanel } from "./components/SidebarPanel";
 import { StudioPanel, type StudioTab } from "./components/StudioPanel";
+import { TradeDeskPanel } from "./components/TradeDeskPanel";
+import { WalletAuthGate } from "./components/WalletAuthGate";
+import {
+  auth,
+  signOutFirebase,
+  testFirestoreConnection,
+} from "./lib/firebase";
+import {
+  ensureUserProfile,
+  setFirestoreActiveUser,
+} from "./services/firestoreSync";
 import { type GeminiContent, sendHenzyMessage } from "./services/henzyChat";
 import {
   computePortfolioSnapshot,
@@ -34,25 +51,37 @@ import {
   loadChatMessages,
   loadDrafts,
   loadMorningBrief,
+  loadOnboarding,
   loadPastPostsRaw,
   loadPortfolio,
+  loadUserMemory,
   loadVoiceProfile,
   saveChatMessages,
+  syncLocalFromFirestore,
 } from "./services/storage";
+import { learnFromConversation } from "./services/userLearning";
 import type {
   AfterReportData,
   AuditLogEntry,
   ChatMessage,
   DraftedPost,
+  HenzyUserMemory,
   MorningBriefData,
   PortfolioSnapshot,
   VoiceProfile,
   WalletContextData,
 } from "./types/henzy";
 
-type MobilePane = "portfolio" | "chat" | "studio";
+type AppView = "landing" | "onboarding" | "workspace";
+type MobilePane = "portfolio" | "chat" | "trade" | "studio";
 
-function HenzyWorkspace() {
+function HenzyWorkspace({
+  firebaseUser,
+  onSignOut,
+}: {
+  firebaseUser: User | null;
+  onSignOut: () => void;
+}) {
   const { publicKey, connected } = useWallet();
 
   const [mobilePane, setMobilePane] = useState<MobilePane>("chat");
@@ -82,6 +111,9 @@ function HenzyWorkspace() {
   const [drafts, setDrafts] = useState<DraftedPost[]>(() => loadDrafts());
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>(() =>
     loadAuditLog()
+  );
+  const [userMemory, setUserMemory] = useState<HenzyUserMemory>(() =>
+    loadUserMemory()
   );
 
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
@@ -119,6 +151,19 @@ function HenzyWorkspace() {
       setVoiceProfile(loadVoiceProfile());
       setDrafts(loadDrafts());
       setAuditLog(loadAuditLog());
+      setUserMemory(loadUserMemory());
+      const restoredMsgs = loadChatMessages();
+      setMessages(restoredMsgs);
+      setGeminiHistory((prev) =>
+        prev.length === 0 && restoredMsgs.length > 0
+          ? restoredMsgs
+              .filter((m) => !m.isError)
+              .map((m) => ({
+                role: m.role === "user" ? "user" : "model",
+                parts: [{ text: m.text }],
+              }))
+          : prev
+      );
     };
     window.addEventListener("henzy-state-updated", syncState);
     return () => window.removeEventListener("henzy-state-updated", syncState);
@@ -173,6 +218,12 @@ function HenzyWorkspace() {
           else if (toolName === "generate_after_report")
             setStudioTab("after_report");
           else if (
+            toolName === "research_meme_coin" ||
+            toolName === "simulate_jupiter_swap" ||
+            toolName === "place_alpaca_paper_order"
+          ) {
+            setStudioTab("trade_desk");
+          } else if (
             toolName === "draft_content" ||
             toolName === "analyze_user_voice"
           ) {
@@ -195,6 +246,7 @@ function HenzyWorkspace() {
       setMessages(finalMessages);
       saveChatMessages(finalMessages);
       setGeminiHistory(result.updatedHistory);
+      void learnFromConversation(finalMessages);
     } catch (err) {
       const errMessage =
         err instanceof Error ? err.message : "Failed to reach Henzy.";
@@ -227,6 +279,7 @@ function HenzyWorkspace() {
     icon: typeof MessageSquare;
   }> = [
     { id: "chat", label: "Coach", icon: MessageSquare },
+    { id: "trade", label: "Trade", icon: CandlestickChart },
     { id: "portfolio", label: "Portfolio", icon: WalletIcon },
     { id: "studio", label: "Studio", icon: LayoutGrid },
   ];
@@ -234,7 +287,7 @@ function HenzyWorkspace() {
   return (
     <div className="h-dvh flex flex-col bg-black text-[#F4F4F5] overflow-hidden">
       {/* Compact Top Bar (<= 56px) */}
-      <header className="h-12 lg:h-14 shrink-0 px-4 lg:px-6 border-b border-white/[0.08] bg-black/90 backdrop-blur-xl flex items-center justify-between gap-4">
+      <header className="h-12 lg:h-14 shrink-0 px-4 lg:px-6 border-b border-white/[0.08] bg-black/90 backdrop-blur-xl flex items-center justify-between gap-3">
         <div className="flex items-baseline gap-3 min-w-0">
           <span className="text-base lg:text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0">
             Henzy
@@ -244,9 +297,24 @@ function HenzyWorkspace() {
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0E0E12] border border-white/[0.12] text-[#E4E4E7] text-[10px] lg:text-[11px] font-medium tracking-wide whitespace-nowrap shrink-0">
-          <ShieldAlert className="w-3 h-3 text-amber-400 shrink-0" />
-          <span>PAPER TRADING ONLY</span>
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0E0E12] border border-white/[0.12] text-[#E4E4E7] text-[10px] lg:text-[11px] font-medium tracking-wide whitespace-nowrap">
+            <ShieldAlert className="w-3 h-3 text-amber-400 shrink-0" />
+            <span>PAPER TRADING ONLY</span>
+          </div>
+
+          {firebaseUser && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              title={firebaseUser.email || "Sign out"}
+              aria-label="Sign out"
+              className="min-h-[34px] px-2.5 rounded-lg bg-[#0E0E12] hover:bg-white/[0.08] border border-white/[0.08] text-[11px] text-[#A1A1AA] hover:text-white flex items-center gap-1.5 transition-colors"
+            >
+              <LogOut className="w-3 h-3" />
+              <span className="hidden sm:inline">Sign out</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -292,6 +360,19 @@ function HenzyWorkspace() {
             </motion.div>
           )}
 
+          {mobilePane === "trade" && (
+            <motion.div
+              key="mobile-trade"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              className="h-full overflow-y-auto p-4 bg-black"
+            >
+              <TradeDeskPanel onTriggerPrompt={handleSendMessage} />
+            </motion.div>
+          )}
+
           {mobilePane === "studio" && (
             <motion.div
               key="mobile-studio"
@@ -310,6 +391,7 @@ function HenzyWorkspace() {
                 voiceProfile={voiceProfile}
                 drafts={drafts}
                 auditLog={auditLog}
+                userMemory={userMemory}
                 onTriggerPrompt={handleSendMessage}
               />
             </motion.div>
@@ -318,7 +400,7 @@ function HenzyWorkspace() {
       </div>
 
       {/* Desktop 3-Column Workspace (>= lg) */}
-      <div className="hidden lg:grid flex-1 min-h-0 lg:grid-cols-[320px_minmax(0,1fr)_400px]">
+      <div className="hidden lg:grid flex-1 min-h-0 lg:grid-cols-[300px_minmax(0,1fr)_440px]">
         <div className="min-h-0">
           <SidebarPanel
             portfolio={portfolio}
@@ -348,6 +430,7 @@ function HenzyWorkspace() {
             voiceProfile={voiceProfile}
             drafts={drafts}
             auditLog={auditLog}
+            userMemory={userMemory}
             onTriggerPrompt={handleSendMessage}
           />
         </div>
@@ -355,7 +438,7 @@ function HenzyWorkspace() {
 
       {/* Mobile Bottom Tab Bar (Thumb Zone, Compact <= 56px + safe area) */}
       <nav className="lg:hidden shrink-0 border-t border-white/[0.08] bg-black/95 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]">
-        <div className="grid grid-cols-3 h-14 px-2">
+        <div className="grid grid-cols-4 h-14 px-1">
           {mobileNavItems.map((item) => {
             const Icon = item.icon;
             const active = mobilePane === item.id;
@@ -394,6 +477,97 @@ function HenzyWorkspace() {
   );
 }
 
+function HenzyShell() {
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [view, setView] = useState<AppView>("landing");
+  const [showAuthGate, setShowAuthGate] = useState(false);
+
+  useEffect(() => {
+    void testFirestoreConnection();
+
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (user) {
+        setFirestoreActiveUser(user.uid);
+        try {
+          await ensureUserProfile({
+            uid: user.uid,
+            email: user.email || `${user.uid}@users.henzy.app`,
+            onboarding: loadOnboarding(),
+          });
+          await syncLocalFromFirestore(user.uid);
+        } catch {
+          // Handled cleanly inside firestoreSync/ErrorBoundary
+        }
+        setView("workspace");
+        setShowAuthGate(false);
+      } else {
+        setFirestoreActiveUser(null);
+      }
+      setAuthReady(true);
+    });
+
+    return () => unsub();
+  }, []);
+
+  const handleSignOut = async () => {
+    await signOutFirebase();
+    setFirestoreActiveUser(null);
+    setView("landing");
+  };
+
+  const hasOnboardingHistory = loadOnboarding().messagesUsed > 0;
+
+  if (!authReady) {
+    return (
+      <div className="min-h-dvh bg-black text-[#F4F4F5] flex items-center justify-center">
+        <div className="text-sm font-semibold tracking-tight text-white">
+          Henzy
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {view === "landing" && (
+        <LandingView
+          hasOnboardingHistory={hasOnboardingHistory}
+          onTalkToHenzy={() => setView("onboarding")}
+          onExistingSignIn={() => setShowAuthGate(true)}
+        />
+      )}
+
+      {view === "onboarding" && (
+        <OnboardingChat
+          onBack={() => setView("landing")}
+          onOpenAuthGate={() => setShowAuthGate(true)}
+        />
+      )}
+
+      {view === "workspace" && (
+        <HenzyWorkspace
+          firebaseUser={firebaseUser}
+          onSignOut={handleSignOut}
+        />
+      )}
+
+      <AnimatePresence>
+        {showAuthGate && (
+          <WalletAuthGate
+            onClose={() => setShowAuthGate(false)}
+            onAuthenticated={() => {
+              setShowAuthGate(false);
+              setView("workspace");
+            }}
+          />
+        )}
+      </AnimatePresence>
+    </>
+  );
+}
+
 export default function App() {
   const endpoint = useMemo(
     () => import.meta.env.VITE_SOLANA_RPC_URL || clusterApiUrl("mainnet-beta"),
@@ -405,14 +579,16 @@ export default function App() {
   );
 
   return (
-    <MotionConfig reducedMotion="user">
-      <ConnectionProvider endpoint={endpoint}>
-        <WalletProvider wallets={wallets} autoConnect={false}>
-          <WalletModalProvider>
-            <HenzyWorkspace />
-          </WalletModalProvider>
-        </WalletProvider>
-      </ConnectionProvider>
-    </MotionConfig>
+    <ErrorBoundary>
+      <MotionConfig reducedMotion="user">
+        <ConnectionProvider endpoint={endpoint}>
+          <WalletProvider wallets={wallets} autoConnect={false}>
+            <WalletModalProvider>
+              <HenzyShell />
+            </WalletModalProvider>
+          </WalletProvider>
+        </ConnectionProvider>
+      </MotionConfig>
+    </ErrorBoundary>
   );
 }

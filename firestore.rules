@@ -1,0 +1,228 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened global helper primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Master Gate: verify parent user profile exists and belongs to caller
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'walletVerified', 'onboardingMessagesUsed',
+          'onboardingCompleted', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'walletAddress', 'walletVerified',
+          'tradingGoal', 'contentGoal', 'riskStyle',
+          'onboardingMessagesUsed', 'onboardingCompleted',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == userId && data.uid == request.auth.uid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 256 &&
+        data.walletVerified is bool &&
+        data.onboardingMessagesUsed is number && data.onboardingMessagesUsed >= 0 && data.onboardingMessagesUsed <= 100 &&
+        data.onboardingCompleted is bool &&
+        (!('walletAddress' in data) || (data.walletAddress is string && data.walletAddress.size() <= 64)) &&
+        (!('tradingGoal' in data) || (data.tradingGoal is string && data.tradingGoal.size() <= 1000)) &&
+        (!('contentGoal' in data) || (data.contentGoal is string && data.contentGoal.size() <= 1000)) &&
+        (!('riskStyle' in data) || (data.riskStyle is string && data.riskStyle.size() <= 200)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStateDoc(data, userId) {
+      return data.keys().hasAll(['uid', 'kind', 'payload', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'kind', 'payload', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && data.uid == request.auth.uid &&
+        data.kind is string && data.kind in [
+          'portfolio', 'mandate', 'past_posts', 'voice_profile',
+          'morning_brief', 'after_report', 'chat_session', 'user_memory'
+        ] &&
+        data.payload is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTradeDoc(data, userId, tradeId) {
+      return data.keys().hasAll([
+          'uid', 'tradeId', 'venue', 'coinId', 'symbol', 'side',
+          'amountUsd', 'spotPrice', 'execPrice', 'feeUsd',
+          'slippagePct', 'qty', 'timestampIso', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'tradeId', 'venue', 'coinId', 'symbol', 'side',
+          'amountUsd', 'spotPrice', 'execPrice', 'feeUsd',
+          'slippagePct', 'qty', 'realizedPnlUsd', 'timestampIso', 'createdAt'
+        ]) &&
+        data.uid is string && data.uid == userId && data.uid == request.auth.uid &&
+        data.tradeId is string && data.tradeId == tradeId &&
+        data.venue is string && data.venue in ['coingecko_paper', 'alpaca_paper', 'jupiter_sim'] &&
+        data.coinId is string && data.coinId.size() >= 1 && data.coinId.size() <= 128 &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 32 &&
+        data.side is string && data.side in ['buy', 'sell'] &&
+        data.amountUsd is number && data.amountUsd > 0 &&
+        data.spotPrice is number && data.spotPrice > 0 &&
+        data.execPrice is number && data.execPrice > 0 &&
+        data.feeUsd is number && data.feeUsd >= 0 &&
+        data.slippagePct is number && data.slippagePct >= 0 &&
+        data.qty is number && data.qty > 0 &&
+        (!('realizedPnlUsd' in data) || data.realizedPnlUsd is number) &&
+        data.timestampIso is string && data.timestampIso.size() >= 10 && data.timestampIso.size() <= 64 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDraftDoc(data, userId, draftId) {
+      return data.keys().hasAll([
+          'uid', 'draftId', 'source', 'format', 'topic', 'draft',
+          'voiceNotes', 'studiedPostsCount', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'draftId', 'source', 'format', 'topic', 'draft',
+          'voiceNotes', 'studiedPostsCount', 'createdAt'
+        ]) &&
+        data.uid is string && data.uid == userId && data.uid == request.auth.uid &&
+        data.draftId is string && data.draftId == draftId &&
+        data.source is string && data.source.size() >= 1 && data.source.size() <= 64 &&
+        data.format is string && data.format.size() >= 1 && data.format.size() <= 64 &&
+        data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 240 &&
+        data.draft is string && data.draft.size() >= 1 && data.draft.size() <= 4000 &&
+        data.voiceNotes is list && data.voiceNotes.size() <= 5 &&
+        (data.voiceNotes.size() == 0 || (data.voiceNotes[0] is string && data.voiceNotes[0].size() <= 200)) &&
+        data.studiedPostsCount is number && data.studiedPostsCount >= 0 && data.studiedPostsCount <= 100 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuditDoc(data, userId, logId) {
+      return data.keys().hasAll([
+          'uid', 'logId', 'toolName', 'dataSource', 'mandateStatus',
+          'outputSummary', 'durationMs', 'timestampIso', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'logId', 'toolName', 'dataSource', 'mandateStatus',
+          'outputSummary', 'durationMs', 'timestampIso', 'createdAt'
+        ]) &&
+        data.uid is string && data.uid == userId && data.uid == request.auth.uid &&
+        data.logId is string && data.logId == logId &&
+        data.toolName is string && data.toolName.size() >= 1 && data.toolName.size() <= 128 &&
+        data.dataSource is string && data.dataSource.size() >= 1 && data.dataSource.size() <= 128 &&
+        data.mandateStatus is string && data.mandateStatus in ['PASS', 'VIOLATION', 'N/A'] &&
+        data.outputSummary is string && data.outputSummary.size() <= 1000 &&
+        data.durationMs is number && data.durationMs >= 0 &&
+        data.timestampIso is string && data.timestampIso.size() >= 10 && data.timestampIso.size() <= 64 &&
+        data.createdAt is timestamp;
+    }
+
+    // Users collection (strict PII isolation: owner get/create/update only, no list)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'walletAddress', 'walletVerified',
+          'tradingGoal', 'contentGoal', 'riskStyle',
+          'onboardingMessagesUsed', 'onboardingCompleted', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      // State subcollection (portfolio, mandate, past_posts, voice_profile, morning_brief, after_report, chat_session)
+      match /state/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId) && hasParentUser(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && hasParentUser(userId);
+        allow create: if isValidId(userId) && isValidId(docId) &&
+          isOwner(userId) &&
+          isValidStateDoc(incoming(), userId) &&
+          hasParentUser(userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId) &&
+          isOwner(userId) &&
+          isValidStateDoc(incoming(), userId) &&
+          hasParentUser(userId) &&
+          incoming().uid == existing().uid &&
+          incoming().kind == existing().kind &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId) && hasParentUser(userId);
+      }
+
+      // Paper trades subcollection
+      match /trades/{tradeId} {
+        allow get: if isValidId(userId) && isValidId(tradeId) && isOwner(userId) && hasParentUser(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && hasParentUser(userId);
+        allow create: if isValidId(userId) && isValidId(tradeId) &&
+          isOwner(userId) &&
+          isValidTradeDoc(incoming(), userId, tradeId) &&
+          hasParentUser(userId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(tradeId) && isOwner(userId) && hasParentUser(userId);
+      }
+
+      // Content drafts subcollection
+      match /drafts/{draftId} {
+        allow get: if isValidId(userId) && isValidId(draftId) && isOwner(userId) && hasParentUser(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && hasParentUser(userId);
+        allow create: if isValidId(userId) && isValidId(draftId) &&
+          isOwner(userId) &&
+          isValidDraftDoc(incoming(), userId, draftId) &&
+          hasParentUser(userId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(draftId) && isOwner(userId) && hasParentUser(userId);
+      }
+
+      // Audit logs subcollection
+      match /audit_logs/{logId} {
+        allow get: if isValidId(userId) && isValidId(logId) && isOwner(userId) && hasParentUser(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && hasParentUser(userId);
+        allow create: if isValidId(userId) && isValidId(logId) &&
+          isOwner(userId) &&
+          isValidAuditDoc(incoming(), userId, logId) &&
+          hasParentUser(userId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(logId) && isOwner(userId) && hasParentUser(userId);
+      }
+    }
+  }
+}

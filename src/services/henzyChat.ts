@@ -1,9 +1,10 @@
 import {
-  HENZY_SYSTEM_INSTRUCTION,
   HENZY_TOOLS,
+  buildHenzySystemInstruction,
   executeToolCall,
   getToolStatusLabel,
 } from "./henzyTools";
+import { loadUserMemory } from "./storage";
 
 export interface GeminiContent {
   role: "user" | "model";
@@ -18,21 +19,27 @@ interface StreamTurnCallbacks {
 
 interface StreamPassResult {
   text: string;
-  functionCalls: Array<{ id?: string; name: string; args?: Record<string, unknown> }>;
+  functionCalls: Array<{
+    id?: string;
+    name: string;
+    args?: Record<string, unknown>;
+  }>;
   modelContent: GeminiContent | null;
 }
 
 async function runSingleStreamPass(
   contents: GeminiContent[],
-  onTextDelta: (delta: string) => void
+  onTextDelta: (delta: string) => void,
+  options?: { systemInstruction?: string; useTools?: boolean }
 ): Promise<StreamPassResult> {
   const res = await fetch("/api/gemini/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       contents,
-      systemInstruction: HENZY_SYSTEM_INSTRUCTION,
-      tools: HENZY_TOOLS,
+      systemInstruction:
+        options?.systemInstruction ?? buildHenzySystemInstruction(),
+      tools: options?.useTools === false ? undefined : HENZY_TOOLS,
     }),
   });
 
@@ -75,7 +82,8 @@ async function runSingleStreamPass(
       onTextDelta(parsed.text);
     } else if (eventName === "functionCalls") {
       if (Array.isArray(parsed.functionCalls)) {
-        functionCalls = parsed.functionCalls as StreamPassResult["functionCalls"];
+        functionCalls =
+          parsed.functionCalls as StreamPassResult["functionCalls"];
       }
       if (parsed.modelContent && typeof parsed.modelContent === "object") {
         modelContent = parsed.modelContent as GeminiContent;
@@ -196,5 +204,65 @@ export async function sendHenzyMessage(
       "Reached tool execution limit for this turn. Please refine your request.",
     updatedHistory: workingHistory.slice(-30),
     toolsInvoked,
+  };
+}
+
+export async function sendOnboardingTurn(
+  history: GeminiContent[],
+  userMessage: string,
+  messagesUsedAfterTurn: number,
+  onTextChunk: (delta: string) => void
+): Promise<{
+  finalText: string;
+  updatedHistory: GeminiContent[];
+}> {
+  const remaining = Math.max(0, 20 - messagesUsedAfterTurn);
+  const mem = loadUserMemory();
+  const memoryLines: string[] = [];
+  if (mem.preferredName) memoryLines.push(`Name: ${mem.preferredName}`);
+  if (mem.tradingBackground)
+    memoryLines.push(`Trading background: ${mem.tradingBackground}`);
+  if (mem.communicationStyle)
+    memoryLines.push(`Preferred tone: ${mem.communicationStyle}`);
+  if (mem.likesAndPreferences.length > 0)
+    memoryLines.push(`Likes: ${mem.likesAndPreferences.join("; ")}`);
+  if (mem.dislikesOrAvoid.length > 0)
+    memoryLines.push(`Dislikes: ${mem.dislikesOrAvoid.join("; ")}`);
+  if (mem.memorableExperiences.length > 0)
+    memoryLines.push(`Experiences: ${mem.memorableExperiences.join("; ")}`);
+
+  const onboardingInstruction = `You are Henzy — a crisp, disciplined crypto trading coach and voice-matched content engine.
+You are currently in the 20-message onboarding discovery session with a new user BEFORE they connect their Solana wallet and unlock the full workspace.
+Your job in this conversation:
+1. Learn who they are, their crypto/Solana trading experience, what they like/dislike, how they prefer to talk, what they plan to achieve with disciplined paper trading (risk limits, assets, meme coin research), and what they plan to achieve with content creation (X/Twitter voice, consistency).
+2. Adapt your tone immediately to match what you've already learned about them. Give sharp, grounded coaching perspective tailored to them — never generic hype, never promise returns, never fabricate live prices.
+3. Keep replies tight (3–6 short lines max). Ask 1 focused follow-up question at a time.
+4. Remaining onboarding messages after this turn: ${remaining} of 20.
+${memoryLines.length > 0 ? `\nALREADY LEARNED ABOUT THIS USER:\n${memoryLines.join("\n")}` : ""}
+${
+  remaining <= 3 && remaining > 0
+    ? "Gently remind them they have a few onboarding messages left before connecting their Solana wallet and signing in to unlock live CoinGecko, Jupiter/Alpaca simulation, and Morning Briefs."
+    : remaining === 0
+      ? "This is their 20th onboarding message! Summarize their trading + content goals concisely in 3 bullets and prompt them to connect their Solana wallet and sign up below to unlock the full Henzy workspace."
+      : ""
+}`;
+
+  const workingHistory: GeminiContent[] = [
+    ...history,
+    { role: "user", parts: [{ text: userMessage }] },
+  ];
+
+  const pass = await runSingleStreamPass(workingHistory, onTextChunk, {
+    systemInstruction: onboardingInstruction,
+    useTools: false,
+  });
+
+  if (pass.text.trim().length > 0) {
+    workingHistory.push({ role: "model", parts: [{ text: pass.text }] });
+  }
+
+  return {
+    finalText: pass.text.trim(),
+    updatedHistory: workingHistory.slice(-40),
   };
 }

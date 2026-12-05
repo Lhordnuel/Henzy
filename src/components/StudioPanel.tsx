@@ -1,10 +1,12 @@
 import {
+  Brain,
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
   FileText,
   Loader2,
+  RotateCcw,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -17,19 +19,26 @@ import {
 } from "../services/henzyTools";
 import {
   clearAuditLog,
+  loadChatMessages,
   parsePastPosts,
+  resetUserMemory,
   savePastPostsRaw,
 } from "../services/storage";
+import { learnFromConversation } from "../services/userLearning";
 import type {
   AfterReportData,
   AuditLogEntry,
   DraftedPost,
+  HenzyUserMemory,
   MorningBriefData,
   VoiceProfile,
 } from "../types/henzy";
 
+import { TradeDeskPanel } from "./TradeDeskPanel";
+
 export type StudioTab =
   | "morning_brief"
+  | "trade_desk"
   | "after_report"
   | "content"
   | "audit_log";
@@ -43,6 +52,7 @@ interface StudioPanelProps {
   voiceProfile: VoiceProfile | null;
   drafts: DraftedPost[];
   auditLog: AuditLogEntry[];
+  userMemory: HenzyUserMemory;
   onTriggerPrompt: (prompt: string) => void;
 }
 
@@ -55,11 +65,13 @@ export function StudioPanel({
   voiceProfile,
   drafts,
   auditLog,
+  userMemory,
   onTriggerPrompt,
 }: StudioPanelProps) {
   const [postsInput, setPostsInput] = useState(pastPostsRaw);
   const [analyzingVoice, setAnalyzingVoice] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [learningMemory, setLearningMemory] = useState(false);
   const [loadingBrief, setLoadingBrief] = useState(false);
   const [briefError, setBriefError] = useState<string | null>(null);
   const [loadingReport, setLoadingReport] = useState(false);
@@ -128,8 +140,18 @@ export function StudioPanel({
     setTimeout(() => setCopiedId(null), 1800);
   };
 
+  const handleRefreshMemory = async () => {
+    setLearningMemory(true);
+    try {
+      await learnFromConversation(loadChatMessages());
+    } finally {
+      setLearningMemory(false);
+    }
+  };
+
   const tabs: Array<{ id: StudioTab; label: string }> = [
     { id: "morning_brief", label: "Brief" },
+    { id: "trade_desk", label: "Trade" },
     { id: "after_report", label: "Report" },
     { id: "content", label: "Content" },
     { id: "audit_log", label: "Audit" },
@@ -139,7 +161,7 @@ export function StudioPanel({
     <aside className="flex flex-col h-full bg-black lg:border-l lg:border-white/[0.08] overflow-hidden">
       {/* Smooth Animated Segmented Tabs */}
       <div className="px-3 py-2.5 border-b border-white/[0.07] bg-black">
-        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#0B0B0E] border border-white/[0.08]">
+        <div className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-[#0B0B0E] border border-white/[0.08]">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -147,7 +169,7 @@ export function StudioPanel({
                 key={tab.id}
                 type="button"
                 onClick={() => onTabChange(tab.id)}
-                className="relative min-h-[38px] px-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap truncate"
+                className="relative min-h-[38px] px-1.5 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap truncate"
               >
                 {active && (
                   <motion.span
@@ -180,6 +202,11 @@ export function StudioPanel({
             transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             className="space-y-4"
           >
+            {/* TRADE DESK TAB */}
+            {activeTab === "trade_desk" && (
+              <TradeDeskPanel onTriggerPrompt={onTriggerPrompt} />
+            )}
+
             {/* MORNING BRIEF TAB */}
             {activeTab === "morning_brief" && (
               <div className="space-y-4">
@@ -621,6 +648,116 @@ export function StudioPanel({
                     Paste 2–3 posts so I can match your voice
                   </div>
                 )}
+
+                {/* Adaptive Memory Card */}
+                <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Brain className="w-3.5 h-3.5 text-[#D4D4D8] shrink-0" />
+                      <h4 className="text-xs font-semibold text-white truncate">
+                        What Henzy Knows About You
+                      </h4>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleRefreshMemory}
+                        disabled={learningMemory}
+                        className="min-h-[30px] px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[11px] font-medium text-[#E4E4E7] transition-colors whitespace-nowrap disabled:opacity-40"
+                      >
+                        {learningMemory ? "Syncing..." : "Learn"}
+                      </button>
+                      {userMemory.learnedFactsCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={resetUserMemory}
+                          title="Reset learned memory"
+                          aria-label="Reset learned memory"
+                          className="min-h-[30px] min-w-[30px] rounded-lg hover:bg-white/[0.08] text-[#71717A] hover:text-red-400 flex items-center justify-center transition-colors"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {userMemory.learnedFactsCount === 0 ? (
+                    <p className="text-xs text-[#8E8E98] leading-relaxed">
+                      As you talk to Henzy about your background, favorite setups, tone preferences, and past trades, Henzy adapts here automatically.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5 text-xs">
+                      {userMemory.preferredName && (
+                        <div>
+                          <span className="text-[#71717A]">Call you: </span>
+                          <span className="text-white font-medium">
+                            {userMemory.preferredName}
+                          </span>
+                        </div>
+                      )}
+                      {userMemory.tradingBackground && (
+                        <div>
+                          <span className="text-[#71717A] block text-[11px]">
+                            Trading background
+                          </span>
+                          <p className="text-[#E4E4E7] leading-relaxed">
+                            {userMemory.tradingBackground}
+                          </p>
+                        </div>
+                      )}
+                      {userMemory.communicationStyle && (
+                        <div>
+                          <span className="text-[#71717A] block text-[11px]">
+                            How you talk &amp; preferred tone
+                          </span>
+                          <p className="text-[#E4E4E7] leading-relaxed">
+                            {userMemory.communicationStyle}
+                          </p>
+                        </div>
+                      )}
+                      {userMemory.likesAndPreferences.length > 0 && (
+                        <div>
+                          <span className="text-[#71717A] block text-[11px]">
+                            Likes &amp; preferences
+                          </span>
+                          <p className="text-emerald-300/90 leading-relaxed">
+                            {userMemory.likesAndPreferences.join(" · ")}
+                          </p>
+                        </div>
+                      )}
+                      {userMemory.dislikesOrAvoid.length > 0 && (
+                        <div>
+                          <span className="text-[#71717A] block text-[11px]">
+                            Avoids / dislikes
+                          </span>
+                          <p className="text-amber-300/90 leading-relaxed">
+                            {userMemory.dislikesOrAvoid.join(" · ")}
+                          </p>
+                        </div>
+                      )}
+                      {userMemory.memorableExperiences.length > 0 && (
+                        <div>
+                          <span className="text-[#71717A] block text-[11px]">
+                            Past trading experiences
+                          </span>
+                          <ul className="space-y-0.5 text-[#D4D4D8]">
+                            {userMemory.memorableExperiences.map((exp, idx) => (
+                              <li key={idx}>• {exp}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {userMemory.favoriteAssets.length > 0 && (
+                        <div>
+                          <span className="text-[#71717A]">Assets watched: </span>
+                          <span className="text-white tabular-nums">
+                            {userMemory.favoriteAssets.join(" · ")}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 <div className="space-y-2.5">
                   <h4 className="text-xs font-semibold text-white">

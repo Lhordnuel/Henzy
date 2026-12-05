@@ -4,16 +4,29 @@ import type {
   PaperPortfolio,
   PaperTrade,
   PortfolioSnapshot,
+  TradeVenue,
 } from "../types/henzy";
+import { submitAlpacaPaperOrder } from "./alpaca";
 import {
   fetchCoinMarketData,
   fetchHistoricalPrices,
   getCachedPriceMap,
   normalizeCoinId,
 } from "./coingecko";
-import { loadMandate, loadPortfolio, savePortfolio } from "./storage";
+import {
+  loadMandate,
+  loadPortfolio,
+  persistNewTradeRecord,
+  savePortfolio,
+} from "./storage";
 
-const STABLECOIN_IDS = new Set(["usd-coin", "tether", "dai", "first-digital-usd", "pyusd"]);
+const STABLECOIN_IDS = new Set([
+  "usd-coin",
+  "tether",
+  "dai",
+  "first-digital-usd",
+  "pyusd",
+]);
 const FEE_RATE = 0.001; // 0.1%
 const SLIPPAGE_RATE = 0.001; // 0.1%
 
@@ -23,7 +36,11 @@ const passedMandateChecks = new Map<
   { checkedAt: number; result: MandateCheckResult }
 >();
 
-function makeCheckKey(coinId: string, side: "buy" | "sell", amountUsd: number): string {
+function makeCheckKey(
+  coinId: string,
+  side: "buy" | "sell",
+  amountUsd: number
+): string {
   return `${normalizeCoinId(coinId)}:${side}:${Math.round(amountUsd * 100)}`;
 }
 
@@ -57,7 +74,8 @@ export function computePortfolioSnapshot(
     positionsValue += amountUsd;
     const costBasis = pos.qty * pos.avg_entry_price;
     const unrealizedPnlUsd = amountUsd - costBasis;
-    const unrealizedPnlPct = costBasis > 0 ? (unrealizedPnlUsd / costBasis) * 100 : 0;
+    const unrealizedPnlPct =
+      costBasis > 0 ? (unrealizedPnlUsd / costBasis) * 100 : 0;
     return {
       ...pos,
       current_price: currentPrice,
@@ -74,7 +92,8 @@ export function computePortfolioSnapshot(
   }));
 
   const pnlUsd = totalValue - portfolio.initial_cash;
-  const pnlPct = portfolio.initial_cash > 0 ? (pnlUsd / portfolio.initial_cash) * 100 : 0;
+  const pnlPct =
+    portfolio.initial_cash > 0 ? (pnlUsd / portfolio.initial_cash) * 100 : 0;
 
   return {
     cash: portfolio.cash,
@@ -110,7 +129,8 @@ export async function getLivePaperPortfolio(): Promise<PortfolioSnapshot> {
 export async function checkMandate(
   rawCoinId: string,
   side: "buy" | "sell",
-  amountUsd: number
+  amountUsd: number,
+  options?: { spotPriceOverride?: number; symbolOverride?: string }
 ): Promise<MandateCheckResult> {
   const coinId = normalizeCoinId(rawCoinId);
   const mandate = loadMandate();
@@ -119,13 +139,27 @@ export async function checkMandate(
   const idsToPrice = Array.from(
     new Set([coinId, ...portfolio.positions.map((p) => p.coin_id)])
   );
-  const market = await fetchCoinMarketData(idsToPrice);
   const liveMap: Record<string, number> = {};
-  for (const c of market.coins) {
-    liveMap[c.id] = c.price;
+  let fetchedAt = new Date().toISOString();
+
+  try {
+    const market = await fetchCoinMarketData(idsToPrice);
+    fetchedAt = market.fetched_at;
+    for (const c of market.coins) {
+      liveMap[c.id] = c.price;
+    }
+  } catch {
+    // Fallback to cached/entry prices when symbol is DEX-only
   }
 
-  const snapshot = computePortfolioSnapshot(portfolio, liveMap, market.fetched_at);
+  if (
+    typeof options?.spotPriceOverride === "number" &&
+    options.spotPriceOverride > 0
+  ) {
+    liveMap[coinId] = options.spotPriceOverride;
+  }
+
+  const snapshot = computePortfolioSnapshot(portfolio, liveMap, fetchedAt);
   const violations: MandateViolation[] = [];
 
   if (!Number.isFinite(amountUsd) || amountUsd <= 0) {
@@ -138,10 +172,18 @@ export async function checkMandate(
     });
   }
 
-  // 1. Whitelist rule
+  // 1. Whitelist rule (matches either coinId or symbolOverride)
   const whitelistNormalized = mandate.whitelist.map(normalizeCoinId);
-  const whitelistAll = whitelistNormalized.length === 0 || whitelistNormalized.includes("*");
-  if (!whitelistAll && !whitelistNormalized.includes(coinId)) {
+  const whitelistAll =
+    whitelistNormalized.length === 0 || whitelistNormalized.includes("*");
+  const altSymbolNorm = options?.symbolOverride
+    ? normalizeCoinId(options.symbolOverride)
+    : null;
+  if (
+    !whitelistAll &&
+    !whitelistNormalized.includes(coinId) &&
+    !(altSymbolNorm && whitelistNormalized.includes(altSymbolNorm))
+  ) {
     violations.push({
       rule: "Whitelist",
       current_pct: null,
@@ -186,7 +228,9 @@ export async function checkMandate(
     if (amountUsd > snapshot.cash) {
       violations.push({
         rule: "Available Virtual Cash",
-        current_pct: Number(((snapshot.cash / Math.max(1, totalValue)) * 100).toFixed(2)),
+        current_pct: Number(
+          ((snapshot.cash / Math.max(1, totalValue)) * 100).toFixed(2)
+        ),
         proposed_pct: null,
         limit: `$${snapshot.cash.toFixed(2)}`,
         detail: `Requested $${amountUsd.toFixed(2)} exceeds available virtual cash ($${snapshot.cash.toFixed(2)}).`,
@@ -196,8 +240,10 @@ export async function checkMandate(
 
     // 5. Max single asset %
     if (!STABLECOIN_IDS.has(coinId)) {
-      const currentAssetPct = totalValue > 0 ? (existingAssetUsd / totalValue) * 100 : 0;
-      const proposedAssetPct = totalValue > 0 ? ((existingAssetUsd + amountUsd) / totalValue) * 100 : 100;
+      const currentAssetPct =
+        totalValue > 0 ? (existingAssetUsd / totalValue) * 100 : 0;
+      const proposedAssetPct =
+        totalValue > 0 ? ((existingAssetUsd + amountUsd) / totalValue) * 100 : 100;
       if (proposedAssetPct > mandate.max_single_asset_pct) {
         const capUsd = Math.max(
           0,
@@ -220,9 +266,11 @@ export async function checkMandate(
         .filter((p) => STABLECOIN_IDS.has(p.coin_id))
         .reduce((acc, p) => acc + p.amount_usd, 0);
       const currentStableUsd = snapshot.cash + stablePositionsUsd;
-      const currentStablePct = totalValue > 0 ? (currentStableUsd / totalValue) * 100 : 100;
+      const currentStablePct =
+        totalValue > 0 ? (currentStableUsd / totalValue) * 100 : 100;
       const proposedStableUsd = currentStableUsd - amountUsd;
-      const proposedStablePct = totalValue > 0 ? (proposedStableUsd / totalValue) * 100 : 0;
+      const proposedStablePct =
+        totalValue > 0 ? (proposedStableUsd / totalValue) * 100 : 0;
 
       if (proposedStablePct < mandate.min_stablecoin_pct) {
         const capUsd = Math.max(
@@ -240,7 +288,6 @@ export async function checkMandate(
       }
     }
   } else {
-    // Sell side checks
     if (!existingPos || existingAssetUsd <= 0) {
       violations.push({
         rule: "Position Ownership",
@@ -262,7 +309,6 @@ export async function checkMandate(
     }
   }
 
-  // If blocked by whitelist or max trades per day, suggested amount is 0.
   const hardBlocked = violations.some(
     (v) =>
       v.rule === "Whitelist" ||
@@ -302,7 +348,14 @@ export async function checkMandate(
 export async function placePaperTrade(
   rawCoinId: string,
   side: "buy" | "sell",
-  amountUsd: number
+  amountUsd: number,
+  options?: {
+    venue?: TradeVenue;
+    spotPriceOverride?: number;
+    symbolOverride?: string;
+    mint?: string;
+    slippagePctOverride?: number;
+  }
 ): Promise<{
   executed: boolean;
   error?: string;
@@ -311,6 +364,7 @@ export async function placePaperTrade(
   data_attribution?: string;
 }> {
   const coinId = normalizeCoinId(rawCoinId);
+  const venue: TradeVenue = options?.venue ?? "coingecko_paper";
   const checkKey = makeCheckKey(coinId, side, amountUsd);
   const priorCheck = passedMandateChecks.get(checkKey);
 
@@ -323,8 +377,10 @@ export async function placePaperTrade(
     };
   }
 
-  // Re-verify live against current portfolio & mandate
-  const recheck = await checkMandate(coinId, side, amountUsd);
+  const recheck = await checkMandate(coinId, side, amountUsd, {
+    spotPriceOverride: options?.spotPriceOverride,
+    symbolOverride: options?.symbolOverride,
+  });
   if (!recheck.pass) {
     passedMandateChecks.delete(checkKey);
     return {
@@ -333,22 +389,51 @@ export async function placePaperTrade(
     };
   }
 
-  const market = await fetchCoinMarketData([coinId]);
-  const coin = market.coins.find((c) => c.id === coinId);
-  if (!coin || coin.price <= 0) {
+  let spotPrice = options?.spotPriceOverride ?? 0;
+  let resolvedSymbol = (options?.symbolOverride || coinId).toUpperCase();
+  let fetchedAt = new Date().toISOString();
+
+  if (spotPrice <= 0) {
+    try {
+      const market = await fetchCoinMarketData([coinId]);
+      const coin = market.coins.find((c) => c.id === coinId);
+      if (coin && coin.price > 0) {
+        spotPrice = coin.price;
+        resolvedSymbol = coin.symbol;
+        fetchedAt = market.fetched_at;
+      }
+    } catch {
+      // handled below
+    }
+  }
+
+  if (!Number.isFinite(spotPrice) || spotPrice <= 0) {
     return {
       executed: false,
-      error: `Unable to fetch live CoinGecko price for ${coinId}. Paper trade aborted.`,
+      error: `Unable to fetch live price for ${coinId}. Paper trade aborted.`,
     };
   }
 
-  const portfolio = loadPortfolio();
-  const spotPrice = coin.price;
+  // If executing via Alpaca Paper venue, mirror order through /api/alpaca/order
+  if (venue === "alpaca_paper") {
+    await submitAlpacaPaperOrder({
+      symbol: resolvedSymbol,
+      side,
+      notionalUsd: amountUsd,
+    });
+  }
 
+  const effectiveSlippageRate =
+    typeof options?.slippagePctOverride === "number" &&
+    options.slippagePctOverride >= 0
+      ? options.slippagePctOverride / 100
+      : SLIPPAGE_RATE;
+
+  const portfolio = loadPortfolio();
   let trade: PaperTrade;
 
   if (side === "buy") {
-    const execPrice = spotPrice * (1 + SLIPPAGE_RATE);
+    const execPrice = spotPrice * (1 + effectiveSlippageRate);
     const feeUsd = amountUsd * FEE_RATE;
     const netUsd = amountUsd - feeUsd;
     const qty = netUsd / execPrice;
@@ -360,35 +445,40 @@ export async function placePaperTrade(
       const totalCost = existing.qty * existing.avg_entry_price + netUsd;
       existing.qty = totalQty;
       existing.avg_entry_price = totalCost / totalQty;
+      if (options?.mint && !existing.mint) existing.mint = options.mint;
     } else {
       portfolio.positions.push({
         coin_id: coinId,
-        symbol: coin.symbol,
+        symbol: resolvedSymbol,
         qty,
         avg_entry_price: execPrice,
+        mint: options?.mint,
       });
     }
 
     trade = {
       id: `pt_${Date.now()}`,
       timestamp: new Date().toISOString(),
+      venue,
       coin_id: coinId,
-      symbol: coin.symbol,
+      symbol: resolvedSymbol,
       side: "buy",
       amount_usd: amountUsd,
       spot_price: spotPrice,
       exec_price: execPrice,
       fee_usd: feeUsd,
-      slippage_pct: SLIPPAGE_RATE * 100,
+      slippage_pct: Number((effectiveSlippageRate * 100).toFixed(3)),
       qty,
     };
   } else {
-    const existingIdx = portfolio.positions.findIndex((p) => p.coin_id === coinId);
+    const existingIdx = portfolio.positions.findIndex(
+      (p) => p.coin_id === coinId
+    );
     if (existingIdx === -1) {
       return { executed: false, error: `No ${coinId} position found.` };
     }
     const existing = portfolio.positions[existingIdx];
-    const execPrice = spotPrice * (1 - SLIPPAGE_RATE);
+    const execPrice = spotPrice * (1 - effectiveSlippageRate);
     const maxQtyToSell = Math.min(existing.qty, amountUsd / spotPrice);
     const grossProceeds = maxQtyToSell * execPrice;
     const feeUsd = grossProceeds * FEE_RATE;
@@ -404,14 +494,15 @@ export async function placePaperTrade(
     trade = {
       id: `pt_${Date.now()}`,
       timestamp: new Date().toISOString(),
+      venue,
       coin_id: coinId,
-      symbol: coin.symbol,
+      symbol: resolvedSymbol,
       side: "sell",
       amount_usd: grossProceeds,
       spot_price: spotPrice,
       exec_price: execPrice,
       fee_usd: feeUsd,
-      slippage_pct: SLIPPAGE_RATE * 100,
+      slippage_pct: Number((effectiveSlippageRate * 100).toFixed(3)),
       qty: maxQtyToSell,
       realized_pnl_usd: realizedPnl,
     };
@@ -419,24 +510,43 @@ export async function placePaperTrade(
 
   portfolio.trades = [trade, ...portfolio.trades];
   savePortfolio(portfolio);
+  persistNewTradeRecord(trade);
   passedMandateChecks.delete(checkKey);
 
-  const updatedSnapshot = await getLivePaperPortfolio();
+  const liveOverride: Record<string, number> = { [coinId]: spotPrice };
+  const updatedSnapshot = computePortfolioSnapshot(
+    portfolio,
+    liveOverride,
+    fetchedAt
+  );
+
+  const attribution =
+    venue === "jupiter_sim"
+      ? `Jupiter Solana Quote + DexScreener (${fetchedAt})`
+      : venue === "alpaca_paper"
+        ? `Alpaca Paper Desk + Data by CoinGecko API (${fetchedAt})`
+        : `Data by CoinGecko API (${fetchedAt})`;
+
   return {
     executed: true,
     trade,
     portfolio: updatedSnapshot,
-    data_attribution: `Data by CoinGecko API (${market.fetched_at})`,
+    data_attribution: attribution,
   };
 }
 
-export async function runDeterministicBacktest(rawCoinId: string, days: number) {
+export async function runDeterministicBacktest(
+  rawCoinId: string,
+  days: number
+) {
   const coinId = normalizeCoinId(rawCoinId);
   const lookbackDays = Math.max(35, Math.min(365, Math.round(days || 60)));
   const chart = await fetchHistoricalPrices(coinId, lookbackDays);
 
-  // Group into daily bars (take last price & volume per UTC day)
-  const dayBuckets = new Map<string, { date: string; price: number; volume: number }>();
+  const dayBuckets = new Map<
+    string,
+    { date: string; price: number; volume: number }
+  >();
   for (let i = 0; i < chart.prices.length; i++) {
     const [ts, price] = chart.prices[i];
     const vol = chart.volumes[i]?.[1] ?? 0;

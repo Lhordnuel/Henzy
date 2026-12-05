@@ -1,0 +1,311 @@
+import { ArrowLeft, ArrowUp, Loader2, Lock, Wallet } from "lucide-react";
+import { motion } from "motion/react";
+import { useEffect, useRef, useState } from "react";
+import { type GeminiContent, sendOnboardingTurn } from "../services/henzyChat";
+import {
+  loadChatMessages,
+  loadOnboarding,
+  saveChatMessages,
+  saveOnboarding,
+} from "../services/storage";
+import { learnFromConversation } from "../services/userLearning";
+import type { ChatMessage, OnboardingProfile } from "../types/henzy";
+import { HenzyAvatar } from "./HenzyAvatar";
+
+const MAX_ONBOARDING_MESSAGES = 20;
+
+interface OnboardingChatProps {
+  onBack: () => void;
+  onOpenAuthGate: () => void;
+}
+
+const INITIAL_HENZY_GREETING: ChatMessage = {
+  id: "onboard_welcome",
+  role: "henzy",
+  text: "I'm Henzy. Before we connect your wallet and open the paper trading desk, tell me two things:\n\n1. What are you trying to achieve with your trading (major pairs, Solana memes, risk discipline)?\n2. What do you want your content to accomplish?\n\nYou have 20 discovery messages before wallet signup.",
+  timestamp: new Date().toISOString(),
+};
+
+export function OnboardingChat({
+  onBack,
+  onOpenAuthGate,
+}: OnboardingChatProps) {
+  const [onboarding, setOnboarding] = useState<OnboardingProfile>(() =>
+    loadOnboarding()
+  );
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    const existing = loadChatMessages();
+    return existing.length > 0 ? existing : [INITIAL_HENZY_GREETING];
+  });
+  const [geminiHistory, setGeminiHistory] = useState<GeminiContent[]>(() => {
+    const existing = loadChatMessages();
+    return existing
+      .filter((m) => !m.isError)
+      .map((m) => ({
+        role: m.role === "user" ? "user" : "model",
+        parts: [{ text: m.text }],
+      }));
+  });
+  const [input, setInput] = useState("");
+  const [isSending, setIsSending] = useState(false);
+  const [streamingText, setStreamingText] = useState("");
+  const endRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, streamingText]);
+
+  const messagesUsed = onboarding.messagesUsed;
+  const remaining = Math.max(0, MAX_ONBOARDING_MESSAGES - messagesUsed);
+  const isRateLimited = messagesUsed >= MAX_ONBOARDING_MESSAGES;
+
+  const extractGoalsFromUserMessages = (allMsgs: ChatMessage[]) => {
+    const userTexts = allMsgs
+      .filter((m) => m.role === "user")
+      .map((m) => m.text.trim());
+    if (userTexts.length === 0) return { tradingGoal: "", contentGoal: "" };
+
+    const joined = userTexts.join(" | ");
+    const contentMatch = userTexts.find((t) =>
+      /(content|post|tweet|thread|voice|audience|x|twitter)/i.test(t)
+    );
+    return {
+      tradingGoal: userTexts[0].slice(0, 900),
+      contentGoal: (contentMatch || joined).slice(0, 900),
+    };
+  };
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const trimmed = input.trim();
+    if (!trimmed || isSending || isRateLimited) return;
+
+    const nextCount = messagesUsed + 1;
+    const userMsg: ChatMessage = {
+      id: `onb_u_${Date.now()}`,
+      role: "user",
+      text: trimmed,
+      timestamp: new Date().toISOString(),
+    };
+
+    const nextMessages = [...messages, userMsg];
+    setMessages(nextMessages);
+    saveChatMessages(nextMessages);
+    setInput("");
+    setIsSending(true);
+    setStreamingText("");
+
+    const extracted = extractGoalsFromUserMessages(nextMessages);
+    const updatedOnboarding: OnboardingProfile = {
+      ...onboarding,
+      messagesUsed: nextCount,
+      tradingGoal: onboarding.tradingGoal || extracted.tradingGoal,
+      contentGoal: extracted.contentGoal || onboarding.contentGoal,
+    };
+    setOnboarding(updatedOnboarding);
+    saveOnboarding(updatedOnboarding);
+
+    try {
+      const result = await sendOnboardingTurn(
+        geminiHistory,
+        trimmed,
+        nextCount,
+        (delta) => setStreamingText((prev) => prev + delta)
+      );
+
+      const henzyMsg: ChatMessage = {
+        id: `onb_h_${Date.now()}`,
+        role: "henzy",
+        text:
+          result.finalText ||
+          "Got it. Connect your Solana wallet and sign up when you're ready to open the full desk.",
+        timestamp: new Date().toISOString(),
+      };
+      const finalMsgs = [...nextMessages, henzyMsg];
+      setMessages(finalMsgs);
+      saveChatMessages(finalMsgs);
+      setGeminiHistory(result.updatedHistory);
+      void learnFromConversation(finalMsgs);
+    } catch (err) {
+      const errText =
+        err instanceof Error ? err.message : "Failed to reach Henzy.";
+      const errMsg: ChatMessage = {
+        id: `onb_e_${Date.now()}`,
+        role: "henzy",
+        text: errText,
+        timestamp: new Date().toISOString(),
+        isError: true,
+      };
+      const finalMsgs = [...nextMessages, errMsg];
+      setMessages(finalMsgs);
+      saveChatMessages(finalMsgs);
+    } finally {
+      setIsSending(false);
+      setStreamingText("");
+    }
+  };
+
+  return (
+    <div className="h-dvh flex flex-col bg-black text-[#F4F4F5] overflow-hidden">
+      {/* Compact Header */}
+      <header className="h-14 shrink-0 px-4 sm:px-6 border-b border-white/[0.08] bg-black/95 backdrop-blur-xl flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back to home"
+            className="min-h-[38px] min-w-[38px] rounded-xl bg-[#0B0B0E] border border-white/[0.08] flex items-center justify-center text-[#A1A1AA] hover:text-white transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <HenzyAvatar
+            mood={
+              isSending ? (streamingText ? "speaking" : "thinking") : "idle"
+            }
+            size="sm"
+          />
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-white truncate">
+              Henzy · Onboarding
+            </div>
+            <div className="text-[11px] text-[#8E8E98] tabular-nums">
+              {messagesUsed} / {MAX_ONBOARDING_MESSAGES} discovery messages
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenAuthGate}
+          className="min-h-[38px] px-3.5 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap shrink-0"
+        >
+          <Wallet className="w-3.5 h-3.5" />
+          <span>Connect Wallet</span>
+        </button>
+      </header>
+
+      {/* Progress Bar */}
+      <div className="h-[2px] w-full bg-white/[0.06] shrink-0">
+        <div
+          className="h-full bg-[#F4F4F5] transition-all duration-300"
+          style={{
+            width: `${Math.min(100, (messagesUsed / MAX_ONBOARDING_MESSAGES) * 100)}%`,
+          }}
+        />
+      </div>
+
+      {/* Chat Thread */}
+      <div className="flex-1 overflow-y-auto px-4 py-5 space-y-3.5 max-w-2xl w-full mx-auto">
+        {messages.map((msg) => {
+          const isUser = msg.role === "user";
+          return (
+            <motion.div
+              key={msg.id}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              className={`flex ${isUser ? "justify-end" : "justify-start"}`}
+            >
+              <div
+                className={`max-w-[86%] px-4 py-3 text-[14px] leading-relaxed whitespace-pre-wrap ${
+                  isUser
+                    ? "bg-[#F4F4F5] text-black rounded-2xl rounded-br-sm"
+                    : msg.isError
+                      ? "bg-red-500/10 border border-red-500/30 text-red-200 rounded-2xl rounded-bl-sm"
+                      : "bg-[#0D0D11] border border-white/[0.09] text-[#F4F4F5] rounded-2xl rounded-bl-sm"
+                }`}
+              >
+                {msg.text}
+              </div>
+            </motion.div>
+          );
+        })}
+
+        {isSending && (
+          <div className="flex items-end gap-2 justify-start">
+            <HenzyAvatar
+              mood={streamingText ? "speaking" : "thinking"}
+              size="xs"
+              className="mb-1 shrink-0"
+            />
+            <div className="max-w-[82%] px-4 py-3 bg-[#0D0D11] border border-white/[0.09] text-[#F4F4F5] rounded-2xl rounded-bl-sm text-[14px] leading-relaxed whitespace-pre-wrap">
+              {streamingText ? (
+                streamingText
+              ) : (
+                <span className="inline-flex items-center gap-2 text-xs text-[#8E8E98]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Thinking...</span>
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div ref={endRef} />
+      </div>
+
+      {/* Rate-Limited Composer or Wallet Auth Prompt */}
+      <div className="border-t border-white/[0.08] bg-black/95 backdrop-blur-xl px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div className="max-w-2xl mx-auto">
+          {isRateLimited ? (
+            <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.14] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <Lock className="w-4 h-4 text-[#F4F4F5] shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-xs font-semibold text-white">
+                    20-message discovery limit reached
+                  </div>
+                  <p className="text-xs text-[#A1A1AA] mt-0.5">
+                    Connect your Solana wallet and sign in to unlock live CoinGecko data, Alpaca &amp; Jupiter trading, and meme research.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenAuthGate}
+                className="min-h-[44px] px-5 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+              >
+                <Wallet className="w-4 h-4" />
+                <span>Connect Wallet &amp; Sign Up</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-[11px] text-[#71717A] px-1">
+                <span>
+                  Tell Henzy your trading focus &amp; content goals
+                </span>
+                <span className="tabular-nums">{remaining} left</span>
+              </div>
+              <form onSubmit={handleSubmit} className="flex items-end gap-2">
+                <textarea
+                  rows={1}
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      handleSubmit();
+                    }
+                  }}
+                  disabled={isSending}
+                  placeholder="Share your trading style and content goals..."
+                  className="flex-1 resize-none rounded-2xl bg-[#0C0C10] border border-white/[0.12] px-4 py-3 text-sm text-white placeholder:text-[#71717A] focus:outline-none focus:border-white/35 max-h-32 min-h-[46px] transition-colors"
+                />
+                <button
+                  type="submit"
+                  disabled={isSending || !input.trim()}
+                  aria-label="Send onboarding message"
+                  className="h-[46px] w-[46px] sm:w-auto sm:px-4 rounded-2xl bg-[#F4F4F5] hover:bg-white text-black font-semibold text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all disabled:opacity-30 shrink-0"
+                >
+                  <ArrowUp className="w-4 h-4 stroke-[2.25]" />
+                  <span className="hidden sm:inline">Send</span>
+                </button>
+              </form>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

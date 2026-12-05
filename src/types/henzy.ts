@@ -1,3 +1,5 @@
+export type TradeVenue = "coingecko_paper" | "alpaca_paper" | "jupiter_sim";
+
 export interface MandateRules {
   max_single_asset_pct: number;
   min_stablecoin_pct: number;
@@ -11,6 +13,7 @@ export interface PaperPosition {
   symbol: string;
   qty: number;
   avg_entry_price: number;
+  mint?: string;
 }
 
 export interface EnrichedPosition extends PaperPosition {
@@ -24,6 +27,7 @@ export interface EnrichedPosition extends PaperPosition {
 export interface PaperTrade {
   id: string;
   timestamp: string;
+  venue?: TradeVenue;
   coin_id: string;
   symbol: string;
   side: "buy" | "sell";
@@ -187,4 +191,87 @@ export interface ChatMessage {
   timestamp: string;
   toolCalls?: string[];
   isError?: boolean;
+}
+
+export interface OnboardingProfile {
+  tradingGoal: string;
+  contentGoal: string;
+  riskStyle: string;
+  messagesUsed: number;
+  completed: boolean;
+  walletAddress?: string;
+  walletVerified: boolean;
+}
+
+export interface UserProfileRecord {
+  uid: string;
+  email: string;
+  walletAddress?: string;
+  walletVerified: boolean;
+  tradingGoal?: string;
+  contentGoal?: string;
+  riskStyle?: string;
+  onboardingMessagesUsed: number;
+  onboardingCompleted: boolean;
+}
+
+export interface JupiterQuoteSummary {
+  inputSymbol: string;
+  outputSymbol: string;
+  inputMint: string;
+  outputMint: string;
+  inAmountUi: number;
+  outAmountUi: number;
+  priceImpactPct: number;
+  effectivePriceUsd: number;
+  routeLabels: string[];
+  slippageBps: number;
+  quotedAt: string;
+}
+
+export interface MemeResearchReport {
+  query: string;
+  found: boolean;
+  fetchedAt: string;
+  sourceAttribution: string;
+  symbol: string;
+  name: string;
+  mint: string;
+  dexId: string;
+  pairAddress: string;
+  priceUsd: number;
+  liquidityUsd: number;
+  fdvUsd: number;
+  marketCapUsd: number;
+  volume24hUsd: number;
+  volume1hUsd: number;
+  priceChange5m: number;
+  priceChange1h: number;
+  priceChange6h: number;
+  priceChange24h: number;
+  txns24h: { buys: number; sells: number };
+  txns1h: { buys: number; sells: number };
+  pairAgeHours: number | null;
+  buyPressureRatio1h: number;
+  jupiterImpact500Pct: number | null;
+  jupiterImpact2500Pct: number | null;
+  verdict: "CONSIDER_STARTER" | "WAIT_FOR_PULLBACK" | "HIGH_RISK_AVOID";
+  verdictLabel: string;
+  whenToBuy: string;
+  reasons: string[];
+  riskFlags: string[];
+  mandateFitNote: string;
+}
+
+export interface HenzyUserMemory {
+  preferredName?: string;
+  tradingBackground: string;
+  communicationStyle: string;
+  likesAndPreferences: string[];
+  dislikesOrAvoid: string[];
+  memorableExperiences: string[];
+  favoriteAssets: string[];
+  contentAngles: string[];
+  learnedFactsCount: number;
+  updatedAt: string;
 }

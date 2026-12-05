@@ -1,0 +1,330 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile storing onboarding goals and linked read-only Solana wallet.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this profile.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified user email address.",
+          "maxLength": 256
+        },
+        "walletAddress": {
+          "type": "string",
+          "description": "Connected read-only Solana public key (Base58).",
+          "maxLength": 64
+        },
+        "walletVerified": {
+          "type": "boolean",
+          "description": "Whether the Solana wallet was cryptographically verified via Ed25519 signature."
+        },
+        "tradingGoal": {
+          "type": "string",
+          "description": "User trading objectives captured during onboarding.",
+          "maxLength": 1000
+        },
+        "contentGoal": {
+          "type": "string",
+          "description": "User content creation objectives captured during onboarding.",
+          "maxLength": 1000
+        },
+        "riskStyle": {
+          "type": "string",
+          "description": "Self-described risk tolerance and horizon.",
+          "maxLength": 200
+        },
+        "onboardingMessagesUsed": {
+          "type": "number",
+          "description": "Count of pre-signup onboarding messages used (max 20)."
+        },
+        "onboardingCompleted": {
+          "type": "boolean",
+          "description": "Whether onboarding and wallet auth have been completed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "walletVerified",
+        "onboardingMessagesUsed",
+        "onboardingCompleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserStateDoc": {
+      "title": "UserStateDoc",
+      "description": "Structured user state document (portfolio summary, mandate rules, past posts, voice profile, latest brief/report, or chat snapshot).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "portfolio",
+            "mandate",
+            "past_posts",
+            "voice_profile",
+            "morning_brief",
+            "after_report",
+            "chat_session",
+            "user_memory"
+          ],
+          "description": "Document category.",
+          "maxLength": 40
+        },
+        "payload": {
+          "type": "object",
+          "description": "Structured map containing the state fields for this kind."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["uid", "kind", "payload", "createdAt", "updatedAt"]
+    },
+    "PaperTradeRecord": {
+      "title": "PaperTradeRecord",
+      "description": "Individual simulated paper trade executed via Alpaca or Jupiter simulator.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tradeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "venue": {
+          "type": "string",
+          "enum": ["coingecko_paper", "alpaca_paper", "jupiter_sim"],
+          "maxLength": 32
+        },
+        "coinId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "symbol": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "side": {
+          "type": "string",
+          "enum": ["buy", "sell"],
+          "maxLength": 8
+        },
+        "amountUsd": {
+          "type": "number"
+        },
+        "spotPrice": {
+          "type": "number"
+        },
+        "execPrice": {
+          "type": "number"
+        },
+        "feeUsd": {
+          "type": "number"
+        },
+        "slippagePct": {
+          "type": "number"
+        },
+        "qty": {
+          "type": "number"
+        },
+        "timestampIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "tradeId",
+        "venue",
+        "coinId",
+        "symbol",
+        "side",
+        "amountUsd",
+        "spotPrice",
+        "execPrice",
+        "feeUsd",
+        "slippagePct",
+        "qty",
+        "timestampIso",
+        "createdAt"
+      ]
+    },
+    "DraftedPostRecord": {
+      "title": "DraftedPostRecord",
+      "description": "Voice-matched social post draft generated for the user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "draftId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "format": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "topic": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "draft": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "voiceNotes": {
+          "type": "array",
+          "description": "Up to 5 concise voice traits used for the draft."
+        },
+        "studiedPostsCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "draftId",
+        "source",
+        "format",
+        "topic",
+        "draft",
+        "voiceNotes",
+        "studiedPostsCount",
+        "createdAt"
+      ]
+    },
+    "AuditLogRecord": {
+      "title": "AuditLogRecord",
+      "description": "Timestamped audit entry for every coach tool call, data fetch, and mandate check.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "logId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toolName": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "dataSource": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "mandateStatus": {
+          "type": "string",
+          "enum": ["PASS", "VIOLATION", "N/A"],
+          "maxLength": 16
+        },
+        "outputSummary": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "durationMs": {
+          "type": "number"
+        },
+        "timestampIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "logId",
+        "toolName",
+        "dataSource",
+        "mandateStatus",
+        "outputSummary",
+        "durationMs",
+        "timestampIso",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and wallet auth metadata owned strictly by userId."
+    },
+    "/users/{userId}/state/{docId}": {
+      "schema": { "$ref": "#/entities/UserStateDoc" },
+      "description": "User workspace state documents (portfolio, mandate, past_posts, voice_profile, morning_brief, after_report, chat_session)."
+    },
+    "/users/{userId}/trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/PaperTradeRecord" },
+      "description": "Executed paper trades under user's account."
+    },
+    "/users/{userId}/drafts/{draftId}": {
+      "schema": { "$ref": "#/entities/DraftedPostRecord" },
+      "description": "Voice-matched content drafts generated for the user."
+    },
+    "/users/{userId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogRecord" },
+      "description": "Tool execution and mandate check audit logs for the user."
+    }
+  }
+}
