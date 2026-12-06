@@ -7,7 +7,11 @@ import {
 } from "lucide-react";
 import { motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
-import type { ChatMessage, ProactiveOpportunityMeta } from "../types/henzy";
+import type {
+  ChatMessage,
+  ProactiveOpportunityMeta,
+  TradingMarketFocus,
+} from "../types/henzy";
 import { HenzyAvatar, type HenzyMood } from "./HenzyAvatar";
 
 interface ChatPanelProps {
@@ -20,15 +24,39 @@ interface ChatPanelProps {
   onOpenOpportunity?: (opp: ProactiveOpportunityMeta) => void;
   onScanOpportunities?: () => void;
   scanningOpportunities?: boolean;
+  tradingFocus?: TradingMarketFocus;
 }
 
-const QUICK_CHIPS = [
-  "Morning brief",
-  "Research BONK",
-  "Should I buy SOL?",
-  "Show portfolio",
-  "Draft a post",
-];
+const FOCUS_QUICK_CHIPS: Record<TradingMarketFocus, string[]> = {
+  meme: [
+    "Morning brief",
+    "Research BONK",
+    "Scan SOL memes",
+    "Check WIF pool",
+    "Draft a script",
+  ],
+  perpetual: [
+    "Morning brief",
+    "BTC-PERP funding & setup",
+    "SOL-PERP Long vs Wait",
+    "Show portfolio",
+    "Draft a thread",
+  ],
+  spot: [
+    "Morning brief",
+    "Should I buy SOL?",
+    "Backtest BTC 60d",
+    "Show portfolio",
+    "Draft a post",
+  ],
+  all: [
+    "Morning brief",
+    "BTC-PERP setup",
+    "Research BONK",
+    "Should I buy SOL?",
+    "Draft a script",
+  ],
+};
 
 function formatInlineSegments(
   line: string,
@@ -107,7 +135,9 @@ export function ChatPanel({
   onOpenOpportunity,
   onScanOpportunities,
   scanningOpportunities = false,
+  tradingFocus = "all",
 }: ChatPanelProps) {
+  const quickChips = FOCUS_QUICK_CHIPS[tradingFocus] ?? FOCUS_QUICK_CHIPS.all;
   const [input, setInput] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -208,7 +238,13 @@ export function ChatPanel({
               </div>
             </div>
             <p className="text-xs text-[#A1A1AA] leading-relaxed">
-              Ask for a morning brief, pitch a paper trade against your mandate, research a Solana meme coin, or paste 2–3 past posts in Studio so Henzy drafts in your voice.
+              {tradingFocus === "meme"
+                ? "Focused on Solana meme coins: live DexScreener liquidity/flow, Jupiter quotes, mandate sizing, and drafting scripts or posts in your voice."
+                : tradingFocus === "perpetual"
+                  ? "Focused on Perpetual Futures: live Hyperliquid funding, OI, Long/Short leverage sizing, liquidation checks, and creator drafts in your voice."
+                  : tradingFocus === "spot"
+                    ? "Focused on Spot markets: disciplined CoinGecko & Alpaca Paper sizing, 7D momentum backtests, and voice-matched content drafts."
+                    : "Ask for a morning brief, pitch Spot, Perpetuals, or Solana meme trades against your mandate, or draft posts & scripts in your voice."}
             </p>
             <div className="pt-3 border-t border-white/[0.07] space-y-1.5 text-xs text-[#8E8E98]">
               <div>• $10,000 virtual cash · 0.1% fee + 0.1% slippage</div>
@@ -255,9 +291,11 @@ export function ChatPanel({
                       <CandlestickChart className="w-3.5 h-3.5" />
                       <span>
                         Open Chart &amp; Stage{" "}
-                        {msg.proactive.suggestedUsd > 0
-                          ? `$${msg.proactive.suggestedUsd} ${msg.proactive.symbol}`
-                          : msg.proactive.symbol}
+                        {msg.proactive.marketKind === "perpetual"
+                          ? `${msg.proactive.leverage || 3}x ${msg.proactive.side === "sell" ? "SHORT" : "LONG"} ${msg.proactive.symbol}`
+                          : msg.proactive.suggestedUsd > 0
+                            ? `$${msg.proactive.suggestedUsd} ${msg.proactive.symbol}`
+                            : msg.proactive.symbol}
                       </span>
                     </button>
                   </div>
@@ -326,7 +364,7 @@ export function ChatPanel({
       {/* Thumb-Zone Quick Chips + Composer */}
       <div className="border-t border-white/[0.08] bg-black/95 backdrop-blur-xl px-3 pt-2.5 pb-3 space-y-2.5">
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
-          {QUICK_CHIPS.map((chip) => (
+          {quickChips.map((chip) => (
             <button
               key={chip}
               type="button"

@@ -17,24 +17,50 @@ import {
   buildMorningBrief,
   runAnalyzeUserVoice,
 } from "../services/henzyTools";
+import { getLivePaperPortfolio } from "../services/portfolio";
 import {
   clearAuditLog,
   loadChatMessages,
+  loadOnboarding,
   parsePastPosts,
   resetUserMemory,
+  saveDraft,
+  saveOnboarding,
   savePastPostsRaw,
+  saveUserMemory,
 } from "../services/storage";
 import { learnFromConversation } from "../services/userLearning";
 import type {
   AfterReportData,
   AuditLogEntry,
+  ContentFormatPreference,
   DraftedPost,
   HenzyUserMemory,
   MorningBriefData,
   VoiceProfile,
 } from "../types/henzy";
-
 import { TradeDeskPanel } from "./TradeDeskPanel";
+
+const CREATOR_FORMAT_OPTIONS: Array<{
+  id: ContentFormatPreference;
+  label: string;
+}> = [
+  { id: "tweet", label: "X Posts" },
+  { id: "thread", label: "X Threads" },
+  { id: "short_script", label: "Short Scripts" },
+  { id: "youtube_script", label: "YouTube Scripts" },
+  { id: "newsletter", label: "Newsletter" },
+  { id: "alpha_call", label: "Alpha Calls" },
+];
+
+const DRAFT_FORMAT_OPTIONS: Array<{ id: string; label: string }> = [
+  { id: "tweet", label: "X Post" },
+  { id: "thread", label: "X Thread" },
+  { id: "short_script", label: "Short Video Script" },
+  { id: "youtube_script", label: "YouTube Script" },
+  { id: "newsletter", label: "Newsletter" },
+  { id: "alpha_call", label: "Alpha Call" },
+];
 
 export type StudioTab =
   | "morning_brief"
@@ -81,9 +107,38 @@ export function StudioPanel({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedAuditId, setExpandedAuditId] = useState<string | null>(null);
 
+  // Creator Angles & Interactive Post/Script Draft Studio
+  const [contentFormats, setContentFormats] = useState<ContentFormatPreference[]>(
+    () => loadOnboarding().contentFormats
+  );
+  const [contentAngles, setContentAngles] = useState<string[]>(() =>
+    Array.from(
+      new Set([...loadOnboarding().contentAngles, ...userMemory.contentAngles])
+    )
+  );
+  const [newAngleInput, setNewAngleInput] = useState("");
+  const [draftFormat, setDraftFormat] = useState<string>("tweet");
+  const [draftSource, setDraftSource] = useState<string>("reflection");
+  const [draftTopic, setDraftTopic] = useState<string>("");
+  const [draftingContent, setDraftingContent] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
+
   useEffect(() => {
     setPostsInput(pastPostsRaw);
   }, [pastPostsRaw]);
+
+  useEffect(() => {
+    const syncCreator = () => {
+      const ob = loadOnboarding();
+      setContentFormats(ob.contentFormats);
+      setContentAngles(
+        Array.from(new Set([...ob.contentAngles, ...userMemory.contentAngles]))
+      );
+    };
+    syncCreator();
+    window.addEventListener("henzy-state-updated", syncCreator);
+    return () => window.removeEventListener("henzy-state-updated", syncCreator);
+  }, [userMemory.contentAngles]);
 
   const parsedSamples = parsePastPosts(postsInput);
 
@@ -148,6 +203,133 @@ export function StudioPanel({
       await learnFromConversation(loadChatMessages());
     } finally {
       setLearningMemory(false);
+    }
+  };
+
+  const handleToggleCreatorFormat = (fmt: ContentFormatPreference) => {
+    const exists = contentFormats.includes(fmt);
+    const next = exists
+      ? contentFormats.filter((f) => f !== fmt)
+      : [...contentFormats, fmt];
+    setContentFormats(next);
+    const ob = loadOnboarding();
+    saveOnboarding({ ...ob, contentFormats: next });
+    saveUserMemory({
+      ...userMemory,
+      contentFormats: Array.from(new Set([...next, ...userMemory.contentFormats])).slice(0, 8),
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleAddAngle = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newAngleInput.trim();
+    if (!cleaned) return;
+    const next = Array.from(new Set([...contentAngles, cleaned])).slice(0, 10);
+    setContentAngles(next);
+    setNewAngleInput("");
+    const ob = loadOnboarding();
+    saveOnboarding({ ...ob, contentAngles: next });
+    saveUserMemory({
+      ...userMemory,
+      contentAngles: next,
+      learnedFactsCount: Math.max(1, userMemory.learnedFactsCount + 1),
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleRemoveAngle = (angle: string) => {
+    const next = contentAngles.filter((a) => a !== angle);
+    setContentAngles(next);
+    const ob = loadOnboarding();
+    saveOnboarding({ ...ob, contentAngles: next });
+    saveUserMemory({
+      ...userMemory,
+      contentAngles: next,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleGenerateStudioDraft = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDraftError(null);
+    const ob = loadOnboarding();
+    const hasContext =
+      parsedSamples.length > 0 ||
+      userMemory.learnedFactsCount > 0 ||
+      contentAngles.length > 0 ||
+      contentFormats.length > 0;
+    if (!hasContext) {
+      setDraftError(
+        "Select at least one content format/angle or paste 2+ sample posts so Henzy can match your voice."
+      );
+      return;
+    }
+
+    setDraftingContent(true);
+    try {
+      let activeVoice = voiceProfile;
+      if (
+        parsedSamples.length > 0 &&
+        (!activeVoice || activeVoice.sample_count !== parsedSamples.length)
+      ) {
+        activeVoice = await runAnalyzeUserVoice(parsedSamples);
+      }
+      const portfolio = await getLivePaperPortfolio();
+      const topicToUse =
+        draftTopic.trim() ||
+        contentAngles[0] ||
+        (ob.tradingFocus === "perpetual"
+          ? "Why patience and funding discipline beat over-leveraging"
+          : ob.tradingFocus === "meme"
+            ? "Filtering Solana meme liquidity traps vs clean entries"
+            : "Sticking to risk limits in choppy crypto markets");
+
+      const res = await fetch("/api/gemini/draft-post", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          samples: parsedSamples,
+          voiceProfile: activeVoice,
+          userMemory,
+          tradingFocus: ob.tradingFocus,
+          contentFormats,
+          contentAngles,
+          source: draftSource,
+          format: draftFormat,
+          topic: topicToUse,
+          context: {
+            portfolio_total_usd: Number(portfolio.total_value.toFixed(2)),
+            portfolio_pnl_pct: Number(portfolio.pnl_pct.toFixed(2)),
+            recent_trades: portfolio.trades.slice(0, 3),
+            morning_brief_prompt: morningBrief?.decision_prompt,
+            after_report_lesson: afterReport?.lesson,
+          },
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Draft generation failed (${res.status})`);
+      }
+      const { draft } = (await res.json()) as { draft: string };
+      saveDraft({
+        id: `draft_${Date.now()}`,
+        created_at: new Date().toISOString(),
+        source: draftSource,
+        format: draftFormat,
+        topic: topicToUse,
+        draft,
+        voice_notes: activeVoice?.voice_summary ?? [
+          userMemory.communicationStyle || "Direct creator voice",
+          ...(contentAngles.slice(0, 2)),
+        ],
+        studied_posts_count: parsedSamples.length,
+      });
+      setDraftTopic("");
+    } catch (err) {
+      setDraftError(err instanceof Error ? err.message : "Failed to draft content.");
+    } finally {
+      setDraftingContent(false);
     }
   };
 
@@ -509,19 +691,168 @@ export function StudioPanel({
             {/* CONTENT TAB */}
             {activeTab === "content" && (
               <div className="space-y-4">
+                {/* Creator Formats & Content Angles */}
+                <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-white">
+                      Creator Profile &amp; Content Angles
+                    </h3>
+                    <span className="text-[11px] text-[#8E8E98]">
+                      {contentAngles.length} angle{contentAngles.length === 1 ? "" : "s"}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {CREATOR_FORMAT_OPTIONS.map((fmt) => {
+                      const active = contentFormats.includes(fmt.id);
+                      return (
+                        <button
+                          key={fmt.id}
+                          type="button"
+                          onClick={() => handleToggleCreatorFormat(fmt.id)}
+                          className={`min-h-[28px] px-2.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                            active
+                              ? "bg-[#F4F4F5] text-black border-[#F4F4F5] font-semibold"
+                              : "bg-black text-[#8E8E98] border-white/[0.08] hover:text-white"
+                          }`}
+                        >
+                          {fmt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {contentAngles.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {contentAngles.map((angle) => (
+                        <span
+                          key={angle}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black border border-white/[0.1] text-[11px] text-[#E4E4E7]"
+                        >
+                          <span>{angle}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveAngle(angle)}
+                            aria-label={`Remove angle ${angle}`}
+                            className="text-[#71717A] hover:text-red-400"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <form onSubmit={handleAddAngle} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={newAngleInput}
+                      onChange={(e) => setNewAngleInput(e.target.value)}
+                      placeholder="Add angle (e.g. Funding rate traps, Meme survival)..."
+                      className="flex-1 min-h-[36px] px-3 rounded-xl bg-black border border-white/[0.1] text-xs text-white placeholder:text-[#71717A] focus:outline-none focus:border-white/35"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!newAngleInput.trim()}
+                      className="min-h-[36px] px-3 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-white disabled:opacity-40 whitespace-nowrap"
+                    >
+                      Add
+                    </button>
+                  </form>
+                </div>
+
+                {/* Interactive Draft Studio (Posts & Video Scripts) */}
+                <form
+                  onSubmit={handleGenerateStudioDraft}
+                  className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-white">
+                      Draft Studio (Posts &amp; Scripts)
+                    </h3>
+                    <span className="text-[11px] text-[#71717A]">
+                      {parsedSamples.length > 0 ? "Sample-matched" : "Angle-matched"}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block">
+                      <span className="text-[11px] text-[#8E8E98] block mb-1">
+                        Format
+                      </span>
+                      <select
+                        value={draftFormat}
+                        onChange={(e) => setDraftFormat(e.target.value)}
+                        className="w-full min-h-[38px] px-2.5 rounded-xl bg-black border border-white/[0.1] text-xs text-white focus:outline-none focus:border-white/35"
+                      >
+                        {DRAFT_FORMAT_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="text-[11px] text-[#8E8E98] block mb-1">
+                        Source Context
+                      </span>
+                      <select
+                        value={draftSource}
+                        onChange={(e) => setDraftSource(e.target.value)}
+                        className="w-full min-h-[38px] px-2.5 rounded-xl bg-black border border-white/[0.1] text-xs text-white focus:outline-none focus:border-white/35"
+                      >
+                        <option value="reflection">Market Reflection</option>
+                        <option value="trade">Latest Paper Trade</option>
+                        <option value="morning_brief">Morning Brief</option>
+                        <option value="after_report">After Report Lesson</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={draftTopic}
+                    onChange={(e) => setDraftTopic(e.target.value)}
+                    placeholder="Topic or hook (leave blank to use your top content angle)..."
+                    className="w-full min-h-[38px] px-3 rounded-xl bg-black border border-white/[0.1] text-xs text-white placeholder:text-[#71717A] focus:outline-none focus:border-white/35"
+                  />
+
+                  {draftError && (
+                    <p className="text-xs text-red-400">{draftError}</p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={draftingContent}
+                    className="w-full min-h-[42px] px-4 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-45"
+                  >
+                    {draftingContent ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {draftingContent
+                        ? "Drafting in your voice..."
+                        : `Generate ${DRAFT_FORMAT_OPTIONS.find((d) => d.id === draftFormat)?.label ?? "Draft"}`}
+                    </span>
+                  </button>
+                </form>
+
+                {/* Writing Samples */}
                 <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-xs font-semibold text-white">
                       Your Writing Samples
                     </h3>
-                    <span className="text-xs tabular-nums text-[#8E8E98] tabular-nums">
+                    <span className="text-xs tabular-nums text-[#8E8E98]">
                       {parsedSamples.length} post
                       {parsedSamples.length === 1 ? "" : "s"}
                     </span>
                   </div>
 
                   <textarea
-                    rows={5}
+                    rows={4}
                     value={postsInput}
                     onChange={(e) => handlePostsChange(e.target.value)}
                     placeholder="Paste 2–3 posts so I can match your voice (separate each post with a blank line)..."
@@ -532,44 +863,30 @@ export function StudioPanel({
                     <p className="text-xs text-red-400">{voiceError}</p>
                   )}
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleAnalyzeVoice}
-                      disabled={analyzingVoice || parsedSamples.length === 0}
-                      className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-35"
-                    >
-                      {analyzingVoice ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="w-3.5 h-3.5" />
-                      )}
-                      <span>
-                        {analyzingVoice ? "Analyzing..." : "Analyze Voice"}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={parsedSamples.length === 0}
-                      onClick={() =>
-                        onTriggerPrompt(
-                          "Draft a tweet about my trading discipline today."
-                        )
-                      }
-                      className="min-h-[44px] px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] text-xs font-medium text-white active:scale-[0.99] transition-all whitespace-nowrap disabled:opacity-35"
-                    >
-                      Draft Post
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAnalyzeVoice}
+                    disabled={analyzingVoice || parsedSamples.length === 0}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] text-white text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-35"
+                  >
+                    {analyzingVoice ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {analyzingVoice ? "Analyzing..." : "Analyze Voice Metrics"}
+                    </span>
+                  </button>
                 </div>
 
-                {voiceProfile ? (
+                {voiceProfile && (
                   <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <h4 className="text-xs font-semibold text-white">
                         Voice Profile ({voiceProfile.sample_count} samples)
                       </h4>
-                      <span className="text-[11px] tabular-nums text-[#71717A] tabular-nums">
+                      <span className="text-[11px] tabular-nums text-[#71717A]">
                         {new Date(voiceProfile.analyzed_at).toLocaleTimeString(
                           [],
                           {
@@ -593,7 +910,7 @@ export function StudioPanel({
                         <span className="text-[#71717A] block text-[11px]">
                           Avg words/post
                         </span>
-                        <span className="tabular-nums text-white tabular-nums">
+                        <span className="tabular-nums text-white">
                           {voiceProfile.avg_word_count}
                         </span>
                       </div>
@@ -601,7 +918,7 @@ export function StudioPanel({
                         <span className="text-[#71717A] block text-[11px]">
                           Avg sentence
                         </span>
-                        <span className="tabular-nums text-white tabular-nums">
+                        <span className="tabular-nums text-white">
                           {voiceProfile.avg_sentence_length} words
                         </span>
                       </div>
@@ -648,10 +965,6 @@ export function StudioPanel({
                       )}
                     </div>
                   </div>
-                ) : (
-                  <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 text-xs text-[#8E8E98]">
-                    Paste 2–3 posts so I can match your voice
-                  </div>
                 )}
 
                 {/* Adaptive Memory Card */}
@@ -688,7 +1001,7 @@ export function StudioPanel({
 
                   {userMemory.learnedFactsCount === 0 ? (
                     <p className="text-xs text-[#8E8E98] leading-relaxed">
-                      As you talk to Henzy about your background, favorite setups, tone preferences, and past trades, Henzy adapts here automatically.
+                      As you talk to Henzy about your background, content angles, favorite setups, and tone preferences, Henzy adapts here automatically.
                     </p>
                   ) : (
                     <div className="space-y-2.5 text-xs">
@@ -717,6 +1030,16 @@ export function StudioPanel({
                           </span>
                           <p className="text-[#E4E4E7] leading-relaxed">
                             {userMemory.communicationStyle}
+                          </p>
+                        </div>
+                      )}
+                      {userMemory.contentAngles.length > 0 && (
+                        <div>
+                          <span className="text-[#71717A] block text-[11px]">
+                            Learned content angles
+                          </span>
+                          <p className="text-[#F4F4F5] leading-relaxed">
+                            {userMemory.contentAngles.join(" · ")}
                           </p>
                         </div>
                       )}
@@ -766,13 +1089,13 @@ export function StudioPanel({
 
                 <div className="space-y-2.5">
                   <h4 className="text-xs font-semibold text-white">
-                    Drafted Posts ({drafts.length})
+                    Drafted Posts &amp; Scripts ({drafts.length})
                   </h4>
                   {drafts.length === 0 ? (
                     <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 text-xs text-[#8E8E98] flex items-center gap-2">
                       <FileText className="w-4 h-4 shrink-0" />
                       <span>
-                        Ask Henzy to draft a post once your samples are pasted.
+                        Generate a post or video script above, or ask Henzy in chat.
                       </span>
                     </div>
                   ) : (

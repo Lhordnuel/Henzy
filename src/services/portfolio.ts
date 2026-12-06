@@ -13,6 +13,7 @@ import {
   getCachedPriceMap,
   normalizeCoinId,
 } from "./coingecko";
+import { fetchPerpMarkets } from "./perps";
 import {
   loadMandate,
   loadPortfolio,
@@ -70,6 +71,24 @@ export function computePortfolioSnapshot(
   let positionsValue = 0;
   const preliminary = portfolio.positions.map((pos) => {
     const currentPrice = priceMap[pos.coin_id] ?? pos.avg_entry_price;
+    if (pos.venue === "perp_sim") {
+      const lev = Math.max(1, pos.leverage ?? 1);
+      const margin =
+        pos.margin_usd ?? (pos.qty * pos.avg_entry_price) / lev;
+      const delta = (currentPrice - pos.avg_entry_price) * pos.qty;
+      const unrealizedPnlUsd = pos.direction === "short" ? -delta : delta;
+      const equityUsd = Math.max(0, margin + unrealizedPnlUsd);
+      const roePct = margin > 0 ? (unrealizedPnlUsd / margin) * 100 : 0;
+      positionsValue += equityUsd;
+      return {
+        ...pos,
+        current_price: currentPrice,
+        amount_usd: equityUsd,
+        unrealized_pnl_usd: unrealizedPnlUsd,
+        unrealized_pnl_pct: roePct,
+      };
+    }
+
     const amountUsd = pos.qty * currentPrice;
     positionsValue += amountUsd;
     const costBasis = pos.qty * pos.avg_entry_price;
@@ -114,27 +133,56 @@ export async function getLivePaperPortfolio(): Promise<PortfolioSnapshot> {
     return computePortfolioSnapshot(portfolio, {}, new Date().toISOString());
   }
 
+  const hasPerps = portfolio.positions.some((p) => p.venue === "perp_sim");
   try {
-    const market = await fetchCoinMarketData(ids);
+    const [market, perpRes] = await Promise.all([
+      fetchCoinMarketData(ids).catch(() => null),
+      hasPerps ? fetchPerpMarkets().catch(() => null) : Promise.resolve(null),
+    ]);
     const liveMap: Record<string, number> = {};
-    for (const c of market.coins) {
-      liveMap[c.id] = c.price;
+    if (market) {
+      for (const c of market.coins) {
+        liveMap[c.id] = c.price;
+      }
     }
-    return computePortfolioSnapshot(portfolio, liveMap, market.fetched_at);
+    if (perpRes) {
+      for (const m of perpRes.markets) {
+        liveMap[m.coinId] = m.markPrice;
+      }
+    }
+    return computePortfolioSnapshot(
+      portfolio,
+      liveMap,
+      perpRes?.fetchedAt || market?.fetched_at || new Date().toISOString()
+    );
   } catch {
     return computePortfolioSnapshot(portfolio);
   }
+}
+
+function normalizeBaseId(raw: string): string {
+  return normalizeCoinId(raw.replace(/-perp$/i, ""));
 }
 
 export async function checkMandate(
   rawCoinId: string,
   side: "buy" | "sell",
   amountUsd: number,
-  options?: { spotPriceOverride?: number; symbolOverride?: string }
+  options?: {
+    spotPriceOverride?: number;
+    symbolOverride?: string;
+    venue?: TradeVenue;
+    direction?: "long" | "short";
+    leverage?: number;
+    perpAction?: "open" | "close";
+  }
 ): Promise<MandateCheckResult> {
-  const coinId = normalizeCoinId(rawCoinId);
+  const coinId = normalizeBaseId(rawCoinId);
   const mandate = loadMandate();
   const portfolio = loadPortfolio();
+  const isPerp = options?.venue === "perp_sim";
+  const perpAction = options?.perpAction ?? (side === "buy" ? "open" : "close");
+  const isClosing = isPerp ? perpAction === "close" : side === "sell";
 
   const idsToPrice = Array.from(
     new Set([coinId, ...portfolio.positions.map((p) => p.coin_id)])
@@ -142,14 +190,22 @@ export async function checkMandate(
   const liveMap: Record<string, number> = {};
   let fetchedAt = new Date().toISOString();
 
-  try {
-    const market = await fetchCoinMarketData(idsToPrice);
+  const hasPerps = isPerp || portfolio.positions.some((p) => p.venue === "perp_sim");
+  const [market, perpRes] = await Promise.all([
+    fetchCoinMarketData(idsToPrice).catch(() => null),
+    hasPerps ? fetchPerpMarkets().catch(() => null) : Promise.resolve(null),
+  ]);
+  if (market) {
     fetchedAt = market.fetched_at;
     for (const c of market.coins) {
       liveMap[c.id] = c.price;
     }
-  } catch {
-    // Fallback to cached/entry prices when symbol is DEX-only
+  }
+  if (perpRes) {
+    if (!market) fetchedAt = perpRes.fetchedAt;
+    for (const m of perpRes.markets) {
+      liveMap[m.coinId] = m.markPrice;
+    }
   }
 
   if (
@@ -172,12 +228,12 @@ export async function checkMandate(
     });
   }
 
-  // 1. Whitelist rule (matches either coinId or symbolOverride)
-  const whitelistNormalized = mandate.whitelist.map(normalizeCoinId);
+  // 1. Whitelist rule (matches coinId or symbolOverride, including *-PERP)
+  const whitelistNormalized = mandate.whitelist.map(normalizeBaseId);
   const whitelistAll =
     whitelistNormalized.length === 0 || whitelistNormalized.includes("*");
   const altSymbolNorm = options?.symbolOverride
-    ? normalizeCoinId(options.symbolOverride)
+    ? normalizeBaseId(options.symbolOverride)
     : null;
   if (
     !whitelistAll &&
@@ -205,13 +261,22 @@ export async function checkMandate(
     });
   }
 
-  const existingPos = snapshot.positions.find((p) => p.coin_id === coinId);
+  const existingPos = snapshot.positions.find((p) => {
+    if (p.coin_id !== coinId) return false;
+    if (isPerp) {
+      return (
+        p.venue === "perp_sim" &&
+        (!options?.direction || p.direction === options.direction)
+      );
+    }
+    return p.venue !== "perp_sim";
+  });
   const existingAssetUsd = existingPos?.amount_usd ?? 0;
   const totalValue = snapshot.total_value;
 
   let maxAllowedUsd = amountUsd;
 
-  if (side === "buy") {
+  if (!isClosing) {
     // 3. Drawdown alert
     if (snapshot.pnl_pct <= -Math.abs(mandate.drawdown_alert_pct)) {
       violations.push({
@@ -224,7 +289,7 @@ export async function checkMandate(
       maxAllowedUsd = 0;
     }
 
-    // 4. Cash availability
+    // 4. Cash availability (for perps, amountUsd is margin collateral)
     if (amountUsd > snapshot.cash) {
       violations.push({
         rule: "Available Virtual Cash",
@@ -254,7 +319,7 @@ export async function checkMandate(
           current_pct: Number(currentAssetPct.toFixed(2)),
           proposed_pct: Number(proposedAssetPct.toFixed(2)),
           limit: mandate.max_single_asset_pct,
-          detail: `Buying $${amountUsd.toFixed(2)} puts ${coinId} at ${proposedAssetPct.toFixed(1)}% of portfolio (limit: ${mandate.max_single_asset_pct}%). Max allowed addition is $${Math.floor(capUsd)}.`,
+          detail: `${isPerp ? "Committing $" + amountUsd.toFixed(2) + " margin" : "Buying $" + amountUsd.toFixed(2)} puts ${coinId} at ${proposedAssetPct.toFixed(1)}% of portfolio (limit: ${mandate.max_single_asset_pct}%). Max allowed addition is $${Math.floor(capUsd)}.`,
         });
         maxAllowedUsd = Math.min(maxAllowedUsd, capUsd);
       }
@@ -282,7 +347,7 @@ export async function checkMandate(
           current_pct: Number(currentStablePct.toFixed(2)),
           proposed_pct: Number(proposedStablePct.toFixed(2)),
           limit: mandate.min_stablecoin_pct,
-          detail: `Buying $${amountUsd.toFixed(2)} drops cash+stables to ${proposedStablePct.toFixed(1)}% (floor: ${mandate.min_stablecoin_pct}%). Max spend keeping floor is $${Math.floor(capUsd)}.`,
+          detail: `${isPerp ? "Margin $" + amountUsd.toFixed(2) : "Buying $" + amountUsd.toFixed(2)} drops cash+stables to ${proposedStablePct.toFixed(1)}% (floor: ${mandate.min_stablecoin_pct}%). Max spend keeping floor is $${Math.floor(capUsd)}.`,
         });
         maxAllowedUsd = Math.min(maxAllowedUsd, capUsd);
       }
@@ -294,16 +359,16 @@ export async function checkMandate(
         current_pct: 0,
         proposed_pct: 0,
         limit: "$0",
-        detail: `No ${coinId} paper position held to sell.`,
+        detail: `No ${coinId} ${isPerp ? "perp " : ""}paper position held to close.`,
       });
       maxAllowedUsd = 0;
-    } else if (amountUsd > existingAssetUsd * 1.001) {
+    } else if (amountUsd > existingAssetUsd * 1.02) {
       violations.push({
         rule: "Position Size Limit",
         current_pct: Number(((existingAssetUsd / totalValue) * 100).toFixed(2)),
         proposed_pct: 0,
         limit: `$${existingAssetUsd.toFixed(2)}`,
-        detail: `Requested sell $${amountUsd.toFixed(2)} exceeds current ${coinId} holding ($${existingAssetUsd.toFixed(2)}).`,
+        detail: `Requested close $${amountUsd.toFixed(2)} exceeds current ${coinId} position equity ($${existingAssetUsd.toFixed(2)}).`,
       });
       maxAllowedUsd = Math.min(maxAllowedUsd, existingAssetUsd);
     }
@@ -355,6 +420,9 @@ export async function placePaperTrade(
     symbolOverride?: string;
     mint?: string;
     slippagePctOverride?: number;
+    direction?: "long" | "short";
+    leverage?: number;
+    perpAction?: "open" | "close";
   }
 ): Promise<{
   executed: boolean;
@@ -363,9 +431,20 @@ export async function placePaperTrade(
   portfolio?: PortfolioSnapshot;
   data_attribution?: string;
 }> {
-  const coinId = normalizeCoinId(rawCoinId);
+  const coinId = normalizeBaseId(rawCoinId);
   const venue: TradeVenue = options?.venue ?? "coingecko_paper";
-  const checkKey = makeCheckKey(coinId, side, amountUsd);
+  const isPerp = venue === "perp_sim";
+  const perpAction = options?.perpAction ?? (side === "buy" ? "open" : "close");
+  const direction: "long" | "short" =
+    options?.direction ?? (side === "sell" && perpAction === "open" ? "short" : "long");
+  const leverage = Math.max(1, Math.min(10, Math.round(options?.leverage ?? 3)));
+  const checkSide: "buy" | "sell" = isPerp
+    ? perpAction === "close"
+      ? "sell"
+      : "buy"
+    : side;
+
+  const checkKey = makeCheckKey(coinId, checkSide, amountUsd);
   const priorCheck = passedMandateChecks.get(checkKey);
 
   // Enforce in code: must have a passing check_mandate within last 10 minutes
@@ -377,9 +456,13 @@ export async function placePaperTrade(
     };
   }
 
-  const recheck = await checkMandate(coinId, side, amountUsd, {
+  const recheck = await checkMandate(coinId, checkSide, amountUsd, {
     spotPriceOverride: options?.spotPriceOverride,
     symbolOverride: options?.symbolOverride,
+    venue,
+    direction,
+    leverage,
+    perpAction,
   });
   if (!recheck.pass) {
     passedMandateChecks.delete(checkKey);
@@ -390,8 +473,30 @@ export async function placePaperTrade(
   }
 
   let spotPrice = options?.spotPriceOverride ?? 0;
-  let resolvedSymbol = (options?.symbolOverride || coinId).toUpperCase();
+  let resolvedSymbol = (
+    options?.symbolOverride || (isPerp ? `${coinId.toUpperCase()}-PERP` : coinId)
+  ).toUpperCase();
   let fetchedAt = new Date().toISOString();
+
+  if (spotPrice <= 0 && isPerp) {
+    try {
+      const perpRes = await fetchPerpMarkets();
+      const perpMarket = perpRes.markets.find(
+        (m) =>
+          m.coinId === coinId ||
+          m.symbol.toUpperCase() === resolvedSymbol ||
+          m.symbol.replace(/-PERP$/i, "").toUpperCase() ===
+            resolvedSymbol.replace(/-PERP$/i, "")
+      );
+      if (perpMarket && perpMarket.markPrice > 0) {
+        spotPrice = perpMarket.markPrice;
+        resolvedSymbol = perpMarket.symbol;
+        fetchedAt = perpRes.fetchedAt;
+      }
+    } catch {
+      // fallback to CoinGecko below
+    }
+  }
 
   if (spotPrice <= 0) {
     try {
@@ -399,7 +504,7 @@ export async function placePaperTrade(
       const coin = market.coins.find((c) => c.id === coinId);
       if (coin && coin.price > 0) {
         spotPrice = coin.price;
-        resolvedSymbol = coin.symbol;
+        resolvedSymbol = isPerp ? `${coin.symbol}-PERP` : coin.symbol;
         fetchedAt = market.fetched_at;
       }
     } catch {
@@ -432,14 +537,154 @@ export async function placePaperTrade(
   const portfolio = loadPortfolio();
   let trade: PaperTrade;
 
-  if (side === "buy") {
+  if (isPerp) {
+    if (perpAction === "open") {
+      const marginUsd = amountUsd;
+      const notionalUsd = marginUsd * leverage;
+      const execPrice =
+        direction === "long"
+          ? spotPrice * (1 + effectiveSlippageRate)
+          : spotPrice * (1 - effectiveSlippageRate);
+      const feeUsd = notionalUsd * FEE_RATE;
+      const netNotional = Math.max(0, notionalUsd - feeUsd);
+      const qty = netNotional / execPrice;
+      const liqPrice =
+        direction === "long"
+          ? execPrice * (1 - 0.9 / leverage)
+          : execPrice * (1 + 0.9 / leverage);
+
+      portfolio.cash = Math.max(0, portfolio.cash - marginUsd);
+      const existing = portfolio.positions.find(
+        (p) =>
+          p.coin_id === coinId &&
+          p.venue === "perp_sim" &&
+          p.direction === direction
+      );
+      if (existing) {
+        const prevMargin =
+          existing.margin_usd ??
+          (existing.qty * existing.avg_entry_price) / Math.max(1, existing.leverage ?? leverage);
+        const totalQty = existing.qty + qty;
+        const totalCost = existing.qty * existing.avg_entry_price + netNotional;
+        const nextMargin = prevMargin + marginUsd;
+        const nextLev = Number(
+          ((totalCost / Math.max(1e-6, nextMargin))).toFixed(2)
+        );
+        existing.qty = totalQty;
+        existing.avg_entry_price = totalCost / totalQty;
+        existing.margin_usd = nextMargin;
+        existing.leverage = Math.max(1, Math.min(10, Math.round(nextLev)));
+        existing.liquidation_price =
+          direction === "long"
+            ? existing.avg_entry_price * (1 - 0.9 / existing.leverage)
+            : existing.avg_entry_price * (1 + 0.9 / existing.leverage);
+      } else {
+        portfolio.positions.push({
+          coin_id: coinId,
+          symbol: resolvedSymbol,
+          qty,
+          avg_entry_price: execPrice,
+          venue: "perp_sim",
+          direction,
+          leverage,
+          margin_usd: marginUsd,
+          liquidation_price: Math.max(0, liqPrice),
+        });
+      }
+
+      trade = {
+        id: `pt_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        venue: "perp_sim",
+        coin_id: coinId,
+        symbol: resolvedSymbol,
+        side: direction === "long" ? "buy" : "sell",
+        direction,
+        leverage,
+        margin_usd: marginUsd,
+        liquidation_price: Math.max(0, liqPrice),
+        amount_usd: notionalUsd,
+        spot_price: spotPrice,
+        exec_price: execPrice,
+        fee_usd: feeUsd,
+        slippage_pct: Number((effectiveSlippageRate * 100).toFixed(3)),
+        qty,
+      };
+    } else {
+      const existingIdx = portfolio.positions.findIndex(
+        (p) =>
+          p.coin_id === coinId &&
+          p.venue === "perp_sim" &&
+          (!options?.direction || p.direction === options.direction)
+      );
+      if (existingIdx === -1) {
+        return {
+          executed: false,
+          error: `No open ${resolvedSymbol} perp position found to close.`,
+        };
+      }
+      const existing = portfolio.positions[existingIdx];
+      const posDir = existing.direction ?? "long";
+      const posLev = Math.max(1, existing.leverage ?? 1);
+      const posMargin =
+        existing.margin_usd ??
+        (existing.qty * existing.avg_entry_price) / posLev;
+      const execPrice =
+        posDir === "long"
+          ? spotPrice * (1 - effectiveSlippageRate)
+          : spotPrice * (1 + effectiveSlippageRate);
+      const currentDelta = (execPrice - existing.avg_entry_price) * existing.qty;
+      const currentUnrealized =
+        posDir === "short" ? -currentDelta : currentDelta;
+      const currentEquity = Math.max(0.01, posMargin + currentUnrealized);
+      const fraction = Math.min(1, Math.max(0.01, amountUsd / currentEquity));
+      const closeQty = existing.qty * fraction;
+      const releasedMargin = posMargin * fraction;
+      const closeNotional = closeQty * execPrice;
+      const feeUsd = closeNotional * FEE_RATE;
+      const priceDelta = (execPrice - existing.avg_entry_price) * closeQty;
+      const rawPnl = posDir === "short" ? -priceDelta : priceDelta;
+      const realizedPnl = rawPnl - feeUsd;
+      const cashReturned = Math.max(0, releasedMargin + realizedPnl);
+
+      portfolio.cash += cashReturned;
+      if (fraction >= 0.995) {
+        portfolio.positions.splice(existingIdx, 1);
+      } else {
+        existing.qty -= closeQty;
+        existing.margin_usd = Math.max(0, posMargin - releasedMargin);
+      }
+
+      trade = {
+        id: `pt_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        venue: "perp_sim",
+        coin_id: coinId,
+        symbol: existing.symbol,
+        side: posDir === "long" ? "sell" : "buy",
+        direction: posDir,
+        leverage: posLev,
+        margin_usd: releasedMargin,
+        liquidation_price: existing.liquidation_price,
+        amount_usd: closeNotional,
+        spot_price: spotPrice,
+        exec_price: execPrice,
+        fee_usd: feeUsd,
+        slippage_pct: Number((effectiveSlippageRate * 100).toFixed(3)),
+        qty: closeQty,
+        realized_pnl_usd: realizedPnl,
+      };
+    }
+  } else if (side === "buy") {
     const execPrice = spotPrice * (1 + effectiveSlippageRate);
     const feeUsd = amountUsd * FEE_RATE;
     const netUsd = amountUsd - feeUsd;
     const qty = netUsd / execPrice;
 
     portfolio.cash = Math.max(0, portfolio.cash - amountUsd);
-    const existing = portfolio.positions.find((p) => p.coin_id === coinId);
+    const existing = portfolio.positions.find(
+      (p) => p.coin_id === coinId && p.venue !== "perp_sim"
+    );
     if (existing) {
       const totalQty = existing.qty + qty;
       const totalCost = existing.qty * existing.avg_entry_price + netUsd;
@@ -453,6 +698,7 @@ export async function placePaperTrade(
         qty,
         avg_entry_price: execPrice,
         mint: options?.mint,
+        venue,
       });
     }
 
@@ -472,7 +718,7 @@ export async function placePaperTrade(
     };
   } else {
     const existingIdx = portfolio.positions.findIndex(
-      (p) => p.coin_id === coinId
+      (p) => p.coin_id === coinId && p.venue !== "perp_sim"
     );
     if (existingIdx === -1) {
       return { executed: false, error: `No ${coinId} position found.` };
@@ -523,9 +769,11 @@ export async function placePaperTrade(
   const attribution =
     venue === "jupiter_sim"
       ? `Jupiter Solana Quote + DexScreener (${fetchedAt})`
-      : venue === "alpaca_paper"
-        ? `Alpaca Paper Desk + Data by CoinGecko API (${fetchedAt})`
-        : `Data by CoinGecko API (${fetchedAt})`;
+      : venue === "perp_sim"
+        ? `Hyperliquid Live Perp Telemetry + Paper Engine (${fetchedAt})`
+        : venue === "alpaca_paper"
+          ? `Alpaca Paper Desk + Data by CoinGecko API (${fetchedAt})`
+          : `Data by CoinGecko API (${fetchedAt})`;
 
   return {
     executed: true,

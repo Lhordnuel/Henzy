@@ -9,10 +9,38 @@ import {
   saveOnboarding,
 } from "../services/storage";
 import { learnFromConversation } from "../services/userLearning";
-import type { ChatMessage, OnboardingProfile } from "../types/henzy";
+import type {
+  ChatMessage,
+  ContentFormatPreference,
+  OnboardingProfile,
+  TradingMarketFocus,
+} from "../types/henzy";
 import { HenzyAvatar } from "./HenzyAvatar";
+import { applyPresetWhitelistIfUntouched } from "./WalletAuthGate";
 
 const MAX_ONBOARDING_MESSAGES = 20;
+
+const ONBOARDING_FOCUS_CHOICES: Array<{
+  id: TradingMarketFocus;
+  label: string;
+}> = [
+  { id: "meme", label: "Meme Coins" },
+  { id: "perpetual", label: "Perpetuals (Futures)" },
+  { id: "spot", label: "Spot" },
+  { id: "all", label: "All Markets" },
+];
+
+const ONBOARDING_FORMAT_CHOICES: Array<{
+  id: ContentFormatPreference;
+  label: string;
+}> = [
+  { id: "tweet", label: "X Posts" },
+  { id: "thread", label: "Threads" },
+  { id: "short_script", label: "Short Scripts" },
+  { id: "youtube_script", label: "YouTube Scripts" },
+  { id: "newsletter", label: "Newsletter" },
+  { id: "alpha_call", label: "Alpha Calls" },
+];
 
 interface OnboardingChatProps {
   onBack: () => void;
@@ -22,7 +50,7 @@ interface OnboardingChatProps {
 const INITIAL_HENZY_GREETING: ChatMessage = {
   id: "onboard_welcome",
   role: "henzy",
-  text: "I'm Henzy. Before we connect your wallet and open the paper trading desk, tell me two things:\n\n1. What are you trying to achieve with your trading (major pairs, Solana memes, risk discipline)?\n2. What do you want your content to accomplish?\n\nYou have 20 discovery messages before wallet signup.",
+  text: "I'm Henzy. Before we open your paper trading desk, tell me three things:\n\n1. Do you trade Meme Coins, Perpetuals (Futures), Spot, or All Markets?\n2. What type of content do you create (X posts, threads, short scripts, YouTube scripts, newsletter) and what angles do you cover?\n3. What risk rules matter most to you?\n\nYou can click your focus above or just reply naturally.",
   timestamp: new Date().toISOString(),
 };
 
@@ -192,6 +220,65 @@ export function OnboardingChat({
             width: `${Math.min(100, (messagesUsed / MAX_ONBOARDING_MESSAGES) * 100)}%`,
           }}
         />
+      </div>
+
+      {/* Quick Market Focus & Content Format Selector Strip */}
+      <div className="border-b border-white/[0.07] bg-[#070709] px-4 py-2.5 shrink-0">
+        <div className="max-w-2xl mx-auto flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <span className="text-[11px] text-[#71717A] mr-1 shrink-0">
+              I trade:
+            </span>
+            {ONBOARDING_FOCUS_CHOICES.map((opt) => {
+              const active = onboarding.tradingFocus === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    const next = { ...onboarding, tradingFocus: opt.id };
+                    setOnboarding(next);
+                    saveOnboarding(next);
+                    applyPresetWhitelistIfUntouched(opt.id);
+                  }}
+                  className={`min-h-[28px] px-2.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    active
+                      ? "bg-[#F4F4F5] text-black font-semibold"
+                      : "bg-[#0E0E12] border border-white/[0.08] text-[#A1A1AA] hover:text-white"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {ONBOARDING_FORMAT_CHOICES.map((fmt) => {
+              const selected = onboarding.contentFormats.includes(fmt.id);
+              return (
+                <button
+                  key={fmt.id}
+                  type="button"
+                  onClick={() => {
+                    const nextFormats = selected
+                      ? onboarding.contentFormats.filter((f) => f !== fmt.id)
+                      : [...onboarding.contentFormats, fmt.id];
+                    const next = { ...onboarding, contentFormats: nextFormats };
+                    setOnboarding(next);
+                    saveOnboarding(next);
+                  }}
+                  className={`min-h-[26px] px-2 rounded-md text-[10px] font-medium whitespace-nowrap border transition-colors ${
+                    selected
+                      ? "bg-white/[0.15] text-white border-white/30"
+                      : "bg-black border-white/[0.06] text-[#71717A] hover:text-white"
+                  }`}
+                >
+                  {fmt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* Chat Thread */}

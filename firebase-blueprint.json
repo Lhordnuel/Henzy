@@ -41,6 +41,20 @@
           "description": "Self-described risk tolerance and horizon.",
           "maxLength": 200
         },
+        "tradingFocus": {
+          "type": "string",
+          "enum": ["meme", "perpetual", "spot", "all"],
+          "description": "User selected trading market desk focus.",
+          "maxLength": 20
+        },
+        "contentFormats": {
+          "type": "array",
+          "description": "Preferred content formats (tweet, thread, short_script, youtube_script, newsletter, alpha_call)."
+        },
+        "contentAngles": {
+          "type": "array",
+          "description": "Preferred content angles and creator niche topics."
+        },
         "onboardingMessagesUsed": {
           "type": "number",
           "description": "Count of pre-signup onboarding messages used (max 20)."
@@ -131,8 +145,22 @@
         },
         "venue": {
           "type": "string",
-          "enum": ["coingecko_paper", "alpaca_paper", "jupiter_sim"],
+          "enum": ["coingecko_paper", "alpaca_paper", "jupiter_sim", "perp_sim"],
           "maxLength": 32
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["long", "short"],
+          "maxLength": 8
+        },
+        "leverage": {
+          "type": "number"
+        },
+        "marginUsd": {
+          "type": "number"
+        },
+        "liquidationPrice": {
+          "type": "number"
         },
         "coinId": {
           "type": "string",

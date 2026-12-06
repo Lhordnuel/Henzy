@@ -66,6 +66,9 @@ export const DEFAULT_ONBOARDING: OnboardingProfile = {
   tradingGoal: "",
   contentGoal: "",
   riskStyle: "",
+  tradingFocus: "all",
+  contentFormats: [],
+  contentAngles: [],
   messagesUsed: 0,
   completed: false,
   walletVerified: false,
@@ -79,6 +82,7 @@ export const DEFAULT_USER_MEMORY: HenzyUserMemory = {
   memorableExperiences: [],
   favoriteAssets: [],
   contentAngles: [],
+  contentFormats: [],
   learnedFactsCount: 0,
   updatedAt: "",
 };
@@ -99,11 +103,38 @@ function writeJson<T>(key: string, value: T) {
 }
 
 export function loadOnboarding(): OnboardingProfile {
-  return readJson<OnboardingProfile>(KEYS.ONBOARDING, DEFAULT_ONBOARDING);
+  const saved = readJson<Partial<OnboardingProfile>>(
+    KEYS.ONBOARDING,
+    DEFAULT_ONBOARDING
+  );
+  return {
+    ...DEFAULT_ONBOARDING,
+    ...saved,
+    tradingFocus: saved.tradingFocus ?? "all",
+    contentFormats: Array.isArray(saved.contentFormats)
+      ? saved.contentFormats
+      : [],
+    contentAngles: Array.isArray(saved.contentAngles)
+      ? saved.contentAngles
+      : [],
+  };
 }
 
 export function saveOnboarding(profile: OnboardingProfile) {
   writeJson(KEYS.ONBOARDING, profile);
+  void syncStateDocToFirestore("user_memory", {
+    ...loadUserMemory(),
+    contentAngles:
+      profile.contentAngles.length > 0
+        ? Array.from(
+            new Set([
+              ...profile.contentAngles,
+              ...loadUserMemory().contentAngles,
+            ])
+          ).slice(0, 8)
+        : loadUserMemory().contentAngles,
+    contentFormats: profile.contentFormats,
+  }).catch(() => {});
 }
 
 export function loadLocalMode(): boolean {
@@ -134,7 +165,17 @@ export function saveChartDrawings(coinId: string, drawings: ChartDrawing[]) {
 }
 
 export function loadUserMemory(): HenzyUserMemory {
-  return readJson<HenzyUserMemory>(KEYS.USER_MEMORY, DEFAULT_USER_MEMORY);
+  const saved = readJson<Partial<HenzyUserMemory>>(
+    KEYS.USER_MEMORY,
+    DEFAULT_USER_MEMORY
+  );
+  return {
+    ...DEFAULT_USER_MEMORY,
+    ...saved,
+    contentFormats: Array.isArray(saved.contentFormats)
+      ? saved.contentFormats
+      : [],
+  };
 }
 
 export function saveUserMemory(memory: HenzyUserMemory) {

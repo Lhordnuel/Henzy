@@ -11,6 +11,135 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const MODEL_NAME = "gemini-4-hydrogen";
+const FALLBACK_MODEL_NAME = "gemini-3.1-flash-lite";
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function unwrapErrorMessage(raw: string): string {
+  let current = raw.trim();
+  for (let i = 0; i < 4; i++) {
+    if (!current.startsWith("{")) break;
+    try {
+      const parsed = JSON.parse(current) as {
+        message?: unknown;
+        error?: { message?: unknown } | unknown;
+      };
+      if (
+        parsed?.error &&
+        typeof parsed.error === "object" &&
+        typeof (parsed.error as { message?: unknown }).message === "string"
+      ) {
+        current = ((parsed.error as { message: string }).message || "").trim();
+        continue;
+      }
+      if (typeof parsed?.message === "string") {
+        current = parsed.message.trim();
+        continue;
+      }
+      break;
+    } catch {
+      break;
+    }
+  }
+  return current || "Request failed.";
+}
+
+function formatGeminiError(err: unknown): {
+  message: string;
+  status: number;
+  transient: boolean;
+} {
+  const errObj = err as { message?: string; status?: number; code?: number };
+  const rawMsg =
+    typeof errObj?.message === "string"
+      ? errObj.message
+      : err instanceof Error
+        ? err.message
+        : String(err ?? "");
+  const clean = unwrapErrorMessage(rawMsg);
+  const status =
+    typeof errObj?.status === "number"
+      ? errObj.status
+      : typeof errObj?.code === "number"
+        ? errObj.code
+        : /503|UNAVAILABLE/i.test(rawMsg)
+          ? 503
+          : /429|RESOURCE_EXHAUSTED/i.test(rawMsg)
+            ? 429
+            : 500;
+  const transient =
+    status === 503 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 504 ||
+    /UNAVAILABLE|high demand|RESOURCE_EXHAUSTED|overloaded|timed out|ECONNRESET|fetch failed/i.test(
+      rawMsg
+    );
+
+  if (status === 503 || /high demand|UNAVAILABLE/i.test(clean)) {
+    return {
+      message:
+        "Henzy's AI model is experiencing temporary high demand right now. Please try again in a moment.",
+      status: 503,
+      transient: true,
+    };
+  }
+  if (status === 429 || /RESOURCE_EXHAUSTED|rate limit|quota/i.test(clean)) {
+    return {
+      message:
+        "Rate limit reached on Gemini API. Please wait a few seconds and try again.",
+      status: 429,
+      transient: true,
+    };
+  }
+  return {
+    message: clean || "Failed to reach Gemini API.",
+    status,
+    transient,
+  };
+}
+
+let primaryCooldownUntil = 0;
+
+async function generateWithFallback(
+  ai: GoogleGenAI,
+  paramsForModel: (model: string) => Parameters<GoogleGenAI["models"]["generateContent"]>[0],
+  options?: { preferLightPrimary?: boolean }
+) {
+  const useLightFirst =
+    Boolean(options?.preferLightPrimary) || Date.now() < primaryCooldownUntil;
+  const attempts: Array<{ model: string; delayMs: number }> = useLightFirst
+    ? [
+        { model: FALLBACK_MODEL_NAME, delayMs: 0 },
+        { model: FALLBACK_MODEL_NAME, delayMs: 700 },
+        { model: MODEL_NAME, delayMs: 400 },
+      ]
+    : [
+        { model: MODEL_NAME, delayMs: 0 },
+        { model: FALLBACK_MODEL_NAME, delayMs: 300 },
+        { model: FALLBACK_MODEL_NAME, delayMs: 900 },
+      ];
+  let lastErr: unknown;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) await sleep(attempt.delayMs);
+    try {
+      return await ai.models.generateContent(paramsForModel(attempt.model));
+    } catch (err) {
+      lastErr = err;
+      const info = formatGeminiError(err);
+      if (attempt.model === MODEL_NAME && (info.status === 429 || info.status === 503)) {
+        primaryCooldownUntil = Date.now() + 25_000;
+      }
+      if (!info.transient) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr;
+}
 
 const BASE58_ALPHABET =
   "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -562,6 +691,119 @@ async function startServer() {
     }
   });
 
+  // Live Hyperliquid Perpetual Futures Telemetry (30s cache + CoinGecko fallback)
+  let perpsServerCache: { markets: unknown[]; fetchedAt: number } | null = null;
+  const PERP_UNIVERSE_MAP: Array<{ hlNames: string[]; base: string; coinId: string }> = [
+    { hlNames: ["BTC"], base: "BTC", coinId: "bitcoin" },
+    { hlNames: ["SOL"], base: "SOL", coinId: "solana" },
+    { hlNames: ["ETH"], base: "ETH", coinId: "ethereum" },
+    { hlNames: ["SUI"], base: "SUI", coinId: "sui" },
+    { hlNames: ["JUP"], base: "JUP", coinId: "jupiter-exchange-solana" },
+    { hlNames: ["WIF"], base: "WIF", coinId: "dogwifcoin" },
+    { hlNames: ["DOGE"], base: "DOGE", coinId: "dogecoin" },
+    { hlNames: ["AVAX"], base: "AVAX", coinId: "avalanche-2" },
+  ];
+
+  app.get("/api/perps/markets", async (_req, res) => {
+    const now = Date.now();
+    if (perpsServerCache && now - perpsServerCache.fetchedAt < 30_000) {
+      res.json({
+        markets: perpsServerCache.markets,
+        fetchedAt: new Date(perpsServerCache.fetchedAt).toISOString(),
+        source: "Hyperliquid Live Perp Telemetry",
+        cached: true,
+      });
+      return;
+    }
+
+    try {
+      const hlRes = await fetch("https://api.hyperliquid.xyz/info", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ type: "metaAndAssetCtxs" }),
+      });
+
+      if (!hlRes.ok) {
+        throw new Error(`Hyperliquid returned HTTP ${hlRes.status}`);
+      }
+
+      const payload = (await hlRes.json()) as [
+        { universe?: Array<{ name?: string; maxLeverage?: number }> },
+        Array<{
+          funding?: string;
+          openInterest?: string;
+          prevDayPx?: string;
+          dayNtlVlm?: string;
+          markPx?: string;
+        }>
+      ];
+
+      const universe = payload?.[0]?.universe ?? [];
+      const ctxs = payload?.[1] ?? [];
+      const idxByName = new Map<string, number>();
+      universe.forEach((u, i) => {
+        if (u?.name) idxByName.set(u.name.toUpperCase(), i);
+      });
+
+      const markets = PERP_UNIVERSE_MAP.map((spec) => {
+        let matchedIdx: number | undefined;
+        for (const candidate of spec.hlNames) {
+          const idx = idxByName.get(candidate.toUpperCase());
+          if (idx !== undefined) {
+            matchedIdx = idx;
+            break;
+          }
+        }
+        if (matchedIdx === undefined || !ctxs[matchedIdx]) return null;
+        const meta = universe[matchedIdx];
+        const ctx = ctxs[matchedIdx];
+        const markPrice = Number(ctx.markPx ?? 0);
+        const prevDayPrice = Number(ctx.prevDayPx ?? markPrice);
+        const fundingRate1h = Number(ctx.funding ?? 0);
+        const openInterestCoins = Number(ctx.openInterest ?? 0);
+        const openInterestUsd = openInterestCoins * markPrice;
+        const dayVolumeUsd = Number(ctx.dayNtlVlm ?? 0);
+        const change24hPct =
+          prevDayPrice > 0 ? ((markPrice - prevDayPrice) / prevDayPrice) * 100 : 0;
+
+        return {
+          symbol: `${spec.base}-PERP`,
+          coinId: spec.coinId,
+          markPrice,
+          fundingRate1h,
+          fundingRate8hPct: Number((fundingRate1h * 8 * 100).toFixed(4)),
+          openInterestCoins,
+          openInterestUsd,
+          dayVolumeUsd,
+          prevDayPrice,
+          change24hPct: Number(change24hPct.toFixed(2)),
+          maxLeverage: Number(meta?.maxLeverage ?? 20),
+          source: "Hyperliquid Live Perp Telemetry",
+        };
+      }).filter((m): m is NonNullable<typeof m> => Boolean(m && m.markPrice > 0));
+
+      perpsServerCache = { markets, fetchedAt: now };
+      res.json({
+        markets,
+        fetchedAt: new Date(now).toISOString(),
+        source: "Hyperliquid Live Perp Telemetry",
+        cached: false,
+      });
+    } catch (err: unknown) {
+      if (perpsServerCache) {
+        res.json({
+          markets: perpsServerCache.markets,
+          fetchedAt: new Date(perpsServerCache.fetchedAt).toISOString(),
+          source: "Hyperliquid Live Perp Telemetry",
+          cached: true,
+        });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : "Perp telemetry failed";
+      res.status(502).json({ error: msg });
+    }
+  });
+
   app.post("/api/gemini/stream", async (req, res) => {
     const { contents, systemInstruction, tools } = req.body ?? {};
     if (!Array.isArray(contents)) {
@@ -580,73 +822,124 @@ async function startServer() {
 
     try {
       const ai = getGeminiClient();
-      const stream = await ai.models.generateContentStream({
-        model: MODEL_NAME,
-        contents,
-        config: {
-          systemInstruction,
-          tools,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
+      const attempts: Array<{
+        model: string;
+        delayMs: number;
+      }> =
+        Date.now() < primaryCooldownUntil
+          ? [
+              { model: FALLBACK_MODEL_NAME, delayMs: 0 },
+              { model: FALLBACK_MODEL_NAME, delayMs: 700 },
+              { model: MODEL_NAME, delayMs: 500 },
+            ]
+          : [
+              { model: MODEL_NAME, delayMs: 0 },
+              { model: FALLBACK_MODEL_NAME, delayMs: 300 },
+              { model: FALLBACK_MODEL_NAME, delayMs: 900 },
+            ];
 
-      const modelParts: Record<string, unknown>[] = [];
-      const collectedFunctionCalls: unknown[] = [];
-      let textBuffer = "";
+      let completed = false;
+      let lastErr: unknown;
 
-      const flushTextBuffer = () => {
-        if (textBuffer.length > 0) {
-          modelParts.push({ text: textBuffer });
-          textBuffer = "";
-        }
-      };
+      for (const attempt of attempts) {
+        if (attempt.delayMs > 0) await sleep(attempt.delayMs);
 
-      for await (const chunk of stream) {
-        const chunkText = chunk.text;
-        if (chunkText) {
-          sendEvent("chunk", { text: chunkText });
-        }
+        const modelParts: Record<string, unknown>[] = [];
+        const collectedFunctionCalls: unknown[] = [];
+        let textBuffer = "";
+        let sentAnyOutput = false;
 
-        const candidateParts = chunk.candidates?.[0]?.content?.parts;
-        if (Array.isArray(candidateParts)) {
-          for (const part of candidateParts) {
-            const p = part as Record<string, unknown>;
-            if (p.functionCall) {
-              flushTextBuffer();
-              modelParts.push(p);
-              collectedFunctionCalls.push(p.functionCall);
-            } else if (p.thoughtSignature && !p.text) {
-              flushTextBuffer();
-              modelParts.push(p);
-            } else if (typeof p.text === "string" && !p.thought) {
-              textBuffer += p.text;
-            } else if (p.thought && p.thoughtSignature) {
-              flushTextBuffer();
-              modelParts.push(p);
+        const flushTextBuffer = () => {
+          if (textBuffer.length > 0) {
+            modelParts.push({ text: textBuffer });
+            textBuffer = "";
+          }
+        };
+
+        try {
+          const stream = await ai.models.generateContentStream({
+            model: attempt.model,
+            contents: contents as Parameters<
+              GoogleGenAI["models"]["generateContentStream"]
+            >[0]["contents"],
+            config: {
+              systemInstruction,
+              tools,
+              ...(attempt.model === MODEL_NAME
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
+            },
+          });
+
+          for await (const chunk of stream) {
+            const chunkText = chunk.text;
+            if (chunkText) {
+              sentAnyOutput = true;
+              sendEvent("chunk", { text: chunkText });
             }
+
+            const candidateParts = chunk.candidates?.[0]?.content?.parts;
+            if (Array.isArray(candidateParts)) {
+              for (const part of candidateParts) {
+                const p = part as Record<string, unknown>;
+                if (p.functionCall) {
+                  flushTextBuffer();
+                  modelParts.push(p);
+                  collectedFunctionCalls.push(p.functionCall);
+                } else if (p.thoughtSignature && !p.text) {
+                  flushTextBuffer();
+                  modelParts.push(p);
+                } else if (typeof p.text === "string" && !p.thought) {
+                  textBuffer += p.text;
+                } else if (p.thought && p.thoughtSignature) {
+                  flushTextBuffer();
+                  modelParts.push(p);
+                }
+              }
+            }
+          }
+          flushTextBuffer();
+
+          if (collectedFunctionCalls.length > 0) {
+            sentAnyOutput = true;
+            sendEvent("functionCalls", {
+              functionCalls: collectedFunctionCalls,
+              modelContent: {
+                role: "model",
+                parts: modelParts,
+              },
+            });
+          }
+
+          sendEvent("done", {});
+          res.end();
+          completed = true;
+          break;
+        } catch (attemptErr) {
+          lastErr = attemptErr;
+          const info = formatGeminiError(attemptErr);
+          // Only retry or switch model if nothing has been streamed to client yet
+          if (sentAnyOutput) {
+            throw attemptErr;
+          }
+          if (
+            attempt.model === MODEL_NAME &&
+            (info.status === 429 || info.status === 503)
+          ) {
+            primaryCooldownUntil = Date.now() + 25_000;
+          }
+          if (!info.transient) {
+            throw attemptErr;
           }
         }
       }
-      flushTextBuffer();
 
-      if (collectedFunctionCalls.length > 0) {
-        sendEvent("functionCalls", {
-          functionCalls: collectedFunctionCalls,
-          modelContent: {
-            role: "model",
-            parts: modelParts,
-          },
-        });
+      if (!completed) {
+        throw lastErr ?? new Error("Gemini stream unavailable.");
       }
-
-      sendEvent("done", {});
-      res.end();
     } catch (err: unknown) {
-      const errorObj = err as { message?: string; status?: number };
-      const message =
-        errorObj?.message || "Failed to stream response from Gemini API.";
-      const status = typeof errorObj?.status === "number" ? errorObj.status : 500;
-      sendEvent("error", { message, status });
+      const info = formatGeminiError(err);
+      sendEvent("error", { message: info.message, status: info.status });
       res.end();
     }
   });
@@ -664,9 +957,9 @@ async function startServer() {
         .map((s, idx) => `--- SAMPLE ${idx + 1} ---\n${String(s).trim()}`)
         .join("\n\n");
 
-      const response = await ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: `Analyze the exact writing voice of the following user social posts. Measure real patterns strictly from these samples; do not invent traits not present in the text.\n\n${joined}`,
+      const response = await generateWithFallback(ai, (model) => ({
+        model,
+        contents: `Analyze the exact writing voice of the following user social posts or scripts. Measure real patterns strictly from these samples; do not invent traits not present in the text.\n\n${joined}`,
         config: {
           systemInstruction:
             "You are a precise linguistic style analyzer. Return accurate quantitative and qualitative voice metrics based strictly on the provided samples.",
@@ -721,53 +1014,93 @@ async function startServer() {
               "voice_summary",
             ],
           },
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          ...(model === MODEL_NAME
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
         },
-      });
+      }));
 
       const parsed = JSON.parse((response.text ?? "{}").trim());
       res.json(parsed);
     } catch (err: unknown) {
-      const errorObj = err as { message?: string; status?: number };
-      res.status(errorObj?.status || 500).json({
-        error: errorObj?.message || "Failed to analyze user voice.",
-      });
+      const info = formatGeminiError(err);
+      res.status(info.status).json({ error: info.message });
     }
   });
 
   app.post("/api/gemini/draft-post", async (req, res) => {
-    const { samples, voiceProfile, source, format, topic, context } = req.body ?? {};
-    if (!Array.isArray(samples) || samples.length === 0) {
-      res.status(400).json({ error: "Past post samples are required." });
+    const {
+      samples,
+      voiceProfile,
+      userMemory,
+      tradingFocus,
+      contentFormats,
+      contentAngles,
+      source,
+      format,
+      topic,
+      context,
+    } = req.body ?? {};
+    const sampleList = Array.isArray(samples) ? samples.filter(Boolean) : [];
+    const hasMemory = Boolean(
+      userMemory &&
+        (userMemory.communicationStyle ||
+          userMemory.tradingBackground ||
+          (Array.isArray(userMemory.contentAngles) && userMemory.contentAngles.length > 0))
+    );
+
+    if (sampleList.length === 0 && !hasMemory && !topic) {
+      res.status(400).json({
+        error: "Provide writing samples or chat context/topic so Henzy can draft accurately.",
+      });
       return;
     }
 
+    const fmt = String(format || "tweet").toLowerCase();
+    const formatGuide =
+      fmt === "short_script"
+        ? "Format as a punchy 45-60s TikTok/Reels/Shorts production script with clear sections: [HOOK (0-3s)], [VISUAL / B-ROLL], [SCRIPT], [CTA]."
+        : fmt === "youtube_script"
+          ? "Format as a structured YouTube video script with clear sections: [HOOK], [INTRO], [CHART / TRADE BREAKDOWN], [KEY LESSON], [CTA]."
+          : fmt === "thread"
+            ? "Format as a tight 4-6 part X/Twitter thread numbered 1/, 2/, etc., with high signal and zero fluff."
+            : fmt === "newsletter"
+              ? "Format as a concise creator market note / newsletter block with a sharp subject line, thesis, data points, and takeaway."
+              : fmt === "alpha_call"
+                ? "Format as a disciplined setup breakdown post: Asset + Trigger + Invalidation + Risk note (no promises of returns)."
+                : "Format as a crisp single X/Twitter post ready to copy-paste.";
+
     try {
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: MODEL_NAME,
+      const response = await generateWithFallback(ai, (model) => ({
+        model,
         contents: JSON.stringify({
-          task: "Draft a social post strictly in the user's voice based on their real samples and verified trading context.",
+          task: "Draft authentic creator content (post or video script) strictly tailored to this user's voice, content angles, market focus, and verified portfolio/market context.",
           source,
-          format,
+          format: fmt,
+          format_instructions: formatGuide,
           topic,
+          trading_focus: tradingFocus,
+          preferred_content_formats: contentFormats,
+          learned_content_angles: contentAngles,
           verified_context: context,
           voice_profile: voiceProfile,
-          user_past_posts: samples,
+          user_memory: userMemory,
+          user_past_posts: sampleList,
         }),
         config: {
           systemInstruction:
-            "You write ONLY in the user's authentic voice extracted from their past posts (matching sentence length, capitalization, punctuation, emoji/hashtag habits, slang, and rhythm). Never sound like a generic AI or hype marketer. Never fabricate prices, P&L, or news not present in verified_context. Output ONLY the post draft text itself with no preamble.",
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            "You write ONLY in the user's authentic voice extracted from their past posts or learned communication style/content angles (matching sentence length, capitalization, punctuation, emoji/hashtag habits, slang, and rhythm). Follow format_instructions strictly (especially structured script tags when drafting short_script or youtube_script). Never sound like a generic AI or hype marketer. Never fabricate prices, P&L, or news not present in verified_context. Output ONLY the draft text itself with no preamble.",
+          ...(model === MODEL_NAME
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
         },
-      });
+      }));
 
       res.json({ draft: (response.text ?? "").trim() });
     } catch (err: unknown) {
-      const errorObj = err as { message?: string; status?: number };
-      res.status(errorObj?.status || 500).json({
-        error: errorObj?.message || "Failed to draft post.",
-      });
+      const info = formatGeminiError(err);
+      res.status(info.status).json({ error: info.message });
     }
   });
 
@@ -788,16 +1121,16 @@ async function startServer() {
         )
         .join("\n");
 
-      const response = await ai.models.generateContent({
-        model: MODEL_NAME,
+      const response = await generateWithFallback(ai, (model) => ({
+        model,
         contents: JSON.stringify({
-          task: "Incrementally update the user's living profile based strictly on facts, preferences, speech habits, trading background, and experiences revealed in the transcript.",
+          task: "Incrementally update the user's living profile based strictly on facts, preferences, speech habits, trading background, content formats, content angles, and experiences revealed in the transcript.",
           existing_memory: currentMemory ?? {},
           recent_transcript: recentTranscript,
         }),
         config: {
           systemInstruction:
-            "You are Henzy's memory synthesizer. Merge new details from the user's messages into existing_memory without overwriting valid existing facts unless the user corrected them. Never invent or hallucinate traits not supported by the transcript. Keep arrays concise (max 8 items, short concrete phrases).",
+            "You are Henzy's memory synthesizer. Merge new details from the user's messages into existing_memory without overwriting valid existing facts unless the user corrected them. Never invent or hallucinate traits not supported by the transcript. Pay special attention to what type of content they create (X posts, threads, TikTok/Reels scripts, YouTube scripts, newsletters, trade recaps) and their niche angles. Keep arrays concise (max 8 items, short concrete phrases).",
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -809,7 +1142,7 @@ async function startServer() {
               tradingBackground: {
                 type: Type.STRING,
                 description:
-                  "1-2 sentence summary of their trading experience, time horizon, and style.",
+                  "1-2 sentence summary of their trading experience, market focus (meme/perps/spot), time horizon, and style.",
               },
               communicationStyle: {
                 type: Type.STRING,
@@ -835,12 +1168,18 @@ async function startServer() {
               favoriteAssets: {
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
-                description: "Tokens or ecosystems they trade or follow.",
+                description: "Tokens, perp pairs, or ecosystems they trade or follow.",
               },
               contentAngles: {
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
-                description: "Topics or angles they want to post about.",
+                description: "Specific topics, hooks, or angles they create content around.",
+              },
+              contentFormats: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description:
+                  "Formats they make e.g. X posts, threads, short video scripts, YouTube scripts, newsletter, trade recaps.",
               },
             },
             required: [
@@ -851,19 +1190,20 @@ async function startServer() {
               "memorableExperiences",
               "favoriteAssets",
               "contentAngles",
+              "contentFormats",
             ],
           },
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          ...(model === MODEL_NAME
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
         },
-      });
+      }), { preferLightPrimary: true });
 
       const parsed = JSON.parse((response.text ?? "{}").trim());
       res.json(parsed);
     } catch (err: unknown) {
-      const errorObj = err as { message?: string; status?: number };
-      res.status(errorObj?.status || 500).json({
-        error: errorObj?.message || "Failed to update learned user profile.",
-      });
+      const info = formatGeminiError(err);
+      res.status(info.status).json({ error: info.message });
     }
   });
 
@@ -873,6 +1213,7 @@ async function startServer() {
       portfolio,
       mandate,
       userMemory,
+      tradingFocus,
       isInitialGreeting,
     } = req.body ?? {};
     if (!Array.isArray(candidates) || candidates.length === 0) {
@@ -880,14 +1221,24 @@ async function startServer() {
       return;
     }
 
+    const focusLabel =
+      tradingFocus === "meme"
+        ? "MEME COINS ONLY (Solana meme tokens + DexScreener/Jupiter)"
+        : tradingFocus === "perpetual"
+          ? "PERPETUAL FUTURES ONLY (Long/Short leveraged perp contracts with funding/OI telemetry)"
+          : tradingFocus === "spot"
+            ? "SPOT MAJORS ONLY (spot crypto pairs, zero memes/leverage)"
+            : "ALL MARKETS (Spot, Perps, and Memes)";
+
     try {
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: MODEL_NAME,
+      const response = await generateWithFallback(ai, (model) => ({
+        model,
         contents: JSON.stringify({
           task: isInitialGreeting
-            ? "Open the trading session proactively by texting the user first with the sharpest mandate-compliant opportunity or watchlist setup from the live CoinGecko market scan below."
-            : "Evaluate the live market signal below and decide if it warrants proactively texting the user with a concise, disciplined trade opportunity or position review.",
+            ? `Open the trading session proactively by texting the user first with the sharpest mandate-compliant opportunity tailored strictly to their desk focus (${focusLabel}).`
+            : `Evaluate the live market signal below (filtered for ${focusLabel}) and decide if it warrants proactively texting the user with a concise, disciplined trade opportunity or position review.`,
+          trading_focus: tradingFocus || "all",
           live_candidates: candidates,
           paper_portfolio: portfolio,
           mandate_rules: mandate,
@@ -895,7 +1246,7 @@ async function startServer() {
         }),
         config: {
           systemInstruction:
-            "You are Henzy — a crisp, disciplined crypto trading coach texting the user first when you spot a real market setup on CoinGecko. HARD RULES: Paper trading only; NEVER promise returns; NEVER say 'this will go up'; NEVER invent prices or volumes not in live_candidates; ALWAYS respect mandate_rules (if trades_today >= max_trades_per_day, warn instead of suggesting a new buy; if whitelist restricts an asset, note it); adapt subtly to user_memory (preferredName, communicationStyle, favoriteAssets); include 'Data by CoinGecko API' and end with 'Your call.' Keep message tight (3-5 short lines).",
+            "You are Henzy — a crisp, disciplined crypto trading coach texting the user first when you spot a real market setup. HARD RULES: Respect trading_focus strictly (if 'meme' -> ONLY meme coins; if 'perpetual' -> ONLY futures/perps Long or Short with safe 2x-5x leverage and cite funding/OI if present; if 'spot' -> ONLY spot majors). Paper trading only; NEVER promise returns; NEVER say 'this will go up'; NEVER invent prices or volumes not in live_candidates; ALWAYS respect mandate_rules; adapt subtly to user_memory; include the live data attribution ('Data by CoinGecko API' or 'Hyperliquid Live Perp Telemetry') and end with 'Your call.' Keep message tight (3-5 short lines).",
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -911,16 +1262,24 @@ async function startServer() {
               },
               symbol: {
                 type: Type.STRING,
-                description: "Uppercase ticker symbol of the asset.",
+                description: "Uppercase ticker symbol (or XXX-PERP for perpetuals).",
               },
               side: {
                 type: Type.STRING,
-                description: "'buy' or 'sell'",
+                description: "'buy' (or Long) or 'sell' (or Short).",
+              },
+              marketKind: {
+                type: Type.STRING,
+                description: "One of: meme, perpetual, spot",
+              },
+              leverage: {
+                type: Type.NUMBER,
+                description: "Suggested leverage (1 for spot/meme, 2-5 for perpetual).",
               },
               suggestedUsd: {
                 type: Type.NUMBER,
                 description:
-                  "Mandate-compliant suggested paper USD notional (0 if watch-only or cap reached).",
+                  "Mandate-compliant suggested paper USD margin/notional (0 if watch-only or cap reached).",
               },
               headline: {
                 type: Type.STRING,
@@ -934,7 +1293,7 @@ async function startServer() {
               message: {
                 type: Type.STRING,
                 description:
-                  "The exact proactive chat message from Henzy citing real price/24h%/mandate check, Data by CoinGecko API, and ending with 'Your call.'",
+                  "The exact proactive chat message from Henzy citing real price/24h%/funding/mandate check and ending with 'Your call.'",
               },
             },
             required: [
@@ -942,23 +1301,24 @@ async function startServer() {
               "coinId",
               "symbol",
               "side",
+              "marketKind",
               "suggestedUsd",
               "headline",
               "signalType",
               "message",
             ],
           },
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          ...(model === MODEL_NAME
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
         },
-      });
+      }), { preferLightPrimary: true });
 
       const parsed = JSON.parse((response.text ?? "{}").trim());
       res.json(parsed);
     } catch (err: unknown) {
-      const errorObj = err as { message?: string; status?: number };
-      res.status(errorObj?.status || 500).json({
-        error: errorObj?.message || "Failed to scan market opportunities.",
-      });
+      const info = formatGeminiError(err);
+      res.status(info.status).json({ error: info.message });
     }
   });
 

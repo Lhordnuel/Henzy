@@ -74,6 +74,7 @@ import type {
   MorningBriefData,
   PortfolioSnapshot,
   ProactiveOpportunityMeta,
+  TradingMarketFocus,
   VoiceProfile,
   WalletContextData,
 } from "./types/henzy";
@@ -128,6 +129,9 @@ function HenzyWorkspace({
   const [userMemory, setUserMemory] = useState<HenzyUserMemory>(() =>
     loadUserMemory()
   );
+  const [tradingFocus, setTradingFocus] = useState<TradingMarketFocus>(
+    () => loadOnboarding().tradingFocus
+  );
 
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
     loadChatMessages()
@@ -165,6 +169,7 @@ function HenzyWorkspace({
       setDrafts(loadDrafts());
       setAuditLog(loadAuditLog());
       setUserMemory(loadUserMemory());
+      setTradingFocus(loadOnboarding().tradingFocus);
       const restoredMsgs = loadChatMessages();
       setMessages(restoredMsgs);
       setGeminiHistory((prev) =>
@@ -272,7 +277,9 @@ function HenzyWorkspace({
           else if (
             toolName === "research_meme_coin" ||
             toolName === "simulate_jupiter_swap" ||
-            toolName === "place_alpaca_paper_order"
+            toolName === "place_alpaca_paper_order" ||
+            toolName === "get_perp_markets" ||
+            toolName === "place_perp_paper_order"
           ) {
             setStudioTab("trade_desk");
           } else if (
@@ -473,6 +480,7 @@ function HenzyWorkspace({
                 isSending={isSending}
                 onSendMessage={handleSendMessage}
                 onClearChat={handleClearChat}
+                tradingFocus={tradingFocus}
                 onOpenOpportunity={handleOpenOpportunity}
                 onScanOpportunities={() => handleScanOpportunity({ force: true })}
                 scanningOpportunities={scanningNow}
@@ -542,6 +550,7 @@ function HenzyWorkspace({
             isSending={isSending}
             onSendMessage={handleSendMessage}
             onClearChat={handleClearChat}
+            tradingFocus={tradingFocus}
             onOpenOpportunity={handleOpenOpportunity}
             onScanOpportunities={() => handleScanOpportunity({ force: true })}
             scanningOpportunities={scanningNow}

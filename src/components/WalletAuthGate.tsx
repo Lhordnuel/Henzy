@@ -22,11 +22,56 @@ import {
   setFirestoreActiveUser,
 } from "../services/firestoreSync";
 import {
+  DEFAULT_MANDATE,
+  loadMandate,
   loadOnboarding,
   saveLocalMode,
+  saveMandate,
   saveOnboarding,
   syncLocalFromFirestore,
 } from "../services/storage";
+import type { ContentFormatPreference, TradingMarketFocus } from "../types/henzy";
+
+const FOCUS_OPTIONS: Array<{
+  id: TradingMarketFocus;
+  label: string;
+  desc: string;
+}> = [
+  { id: "meme", label: "Meme Coins", desc: "Solana DEX + Jupiter" },
+  { id: "perpetual", label: "Perpetuals", desc: "Long/Short up to 10x" },
+  { id: "spot", label: "Spot", desc: "Majors + Alpaca Paper" },
+  { id: "all", label: "All Markets", desc: "Full multi-market desk" },
+];
+
+const FORMAT_OPTIONS: Array<{ id: ContentFormatPreference; label: string }> = [
+  { id: "tweet", label: "X Posts" },
+  { id: "thread", label: "X Threads" },
+  { id: "short_script", label: "Short Video Scripts" },
+  { id: "youtube_script", label: "YouTube Scripts" },
+  { id: "newsletter", label: "Newsletter" },
+  { id: "alpha_call", label: "Alpha Calls" },
+];
+
+export function applyPresetWhitelistIfUntouched(focus: TradingMarketFocus) {
+  const m = loadMandate();
+  const presets = [
+    DEFAULT_MANDATE.whitelist.join(","),
+    "bonk,dogwifcoin,popcat,pudgy-penguins,fartcoin,jupiter-exchange-solana,solana,usd-coin",
+    "bitcoin,ethereum,solana,sui,dogwifcoin,jupiter-exchange-solana,dogecoin,avalanche-2,usd-coin",
+    "bitcoin,ethereum,solana,sui,avalanche-2,chainlink,jupiter-exchange-solana,usd-coin",
+    "bitcoin,ethereum,solana,usd-coin,jupiter-exchange-solana,bonk,dogwifcoin,popcat,sui",
+  ];
+  if (!presets.includes(m.whitelist.join(","))) return;
+  const nextList =
+    focus === "meme"
+      ? ["bonk", "dogwifcoin", "popcat", "pudgy-penguins", "fartcoin", "jupiter-exchange-solana", "solana", "usd-coin"]
+      : focus === "perpetual"
+        ? ["bitcoin", "ethereum", "solana", "sui", "dogwifcoin", "jupiter-exchange-solana", "dogecoin", "avalanche-2", "usd-coin"]
+        : focus === "spot"
+          ? ["bitcoin", "ethereum", "solana", "sui", "avalanche-2", "chainlink", "jupiter-exchange-solana", "usd-coin"]
+          : ["bitcoin", "ethereum", "solana", "usd-coin", "jupiter-exchange-solana", "bonk", "dogwifcoin", "popcat", "sui"];
+  saveMandate({ ...m, whitelist: nextList });
+}
 
 interface WalletAuthGateProps {
   onClose: () => void;
@@ -54,6 +99,23 @@ export function WalletAuthGate({
   const [copiedDomain, setCopiedDomain] = useState(false);
 
   const activeAddress = publicKey?.toBase58() || onboarding.walletAddress || "";
+
+  const handleSelectFocus = (focus: TradingMarketFocus) => {
+    const next = { ...onboarding, tradingFocus: focus };
+    setOnboarding(next);
+    saveOnboarding(next);
+    applyPresetWhitelistIfUntouched(focus);
+  };
+
+  const handleToggleFormat = (fmt: ContentFormatPreference) => {
+    const exists = onboarding.contentFormats.includes(fmt);
+    const nextFormats = exists
+      ? onboarding.contentFormats.filter((f) => f !== fmt)
+      : [...onboarding.contentFormats, fmt];
+    const next = { ...onboarding, contentFormats: nextFormats };
+    setOnboarding(next);
+    saveOnboarding(next);
+  };
 
   const handleVerifyWalletSignature = async () => {
     if (!publicKey || !signMessage) {
@@ -147,6 +209,7 @@ export function WalletAuthGate({
         completed: true,
       };
       saveOnboarding(finalOnboarding);
+      applyPresetWhitelistIfUntouched(finalOnboarding.tradingFocus);
       saveLocalMode(false);
 
       setFirestoreActiveUser(user.uid);
@@ -178,6 +241,7 @@ export function WalletAuthGate({
       completed: true,
     };
     saveOnboarding(finalOnboarding);
+    applyPresetWhitelistIfUntouched(finalOnboarding.tradingFocus);
     saveLocalMode(true);
     onAuthenticated();
   };
@@ -195,15 +259,15 @@ export function WalletAuthGate({
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 8 }}
         transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-        className="w-full max-w-md rounded-2xl bg-[#0B0B0E] border border-white/[0.12] p-6 space-y-5 shadow-2xl"
+        className="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-2xl bg-[#0B0B0E] border border-white/[0.12] p-6 space-y-4 shadow-2xl"
       >
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-white tracking-tight">
-              Connect Wallet &amp; Unlock Desk
+              Set Your Desk &amp; Unlock Henzy
             </h2>
             <p className="text-xs text-[#8E8E98] mt-1 leading-relaxed">
-              Link your read-only Solana wallet, then sign in to save your portfolio, mandate, and drafts to your private database.
+              Pick what markets you trade and what content you make, then sign in with Google or continue in Local Paper Mode.
             </p>
           </div>
           <button
@@ -216,11 +280,71 @@ export function WalletAuthGate({
           </button>
         </div>
 
-        {/* Step 1: Solana Wallet */}
+        {/* Step 1: Trading Focus & Content Formats */}
+        <div className="rounded-xl bg-black border border-white/[0.08] p-4 space-y-3.5">
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-white">
+              1. What do you trade?
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {FOCUS_OPTIONS.map((opt) => {
+                const active = onboarding.tradingFocus === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleSelectFocus(opt.id)}
+                    className={`rounded-xl px-3 py-2.5 text-left border transition-colors ${
+                      active
+                        ? "bg-[#F4F4F5] text-black border-[#F4F4F5]"
+                        : "bg-[#0B0B0E] text-white border-white/[0.08] hover:border-white/25"
+                    }`}
+                  >
+                    <div className="text-xs font-semibold">{opt.label}</div>
+                    <div
+                      className={`text-[11px] ${
+                        active ? "text-black/70" : "text-[#8E8E98]"
+                      }`}
+                    >
+                      {opt.desc}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2 pt-1 border-t border-white/[0.06]">
+            <div className="text-xs font-semibold text-white">
+              Content you create <span className="text-[#71717A] font-normal">(optional)</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {FORMAT_OPTIONS.map((fmt) => {
+                const selected = onboarding.contentFormats.includes(fmt.id);
+                return (
+                  <button
+                    key={fmt.id}
+                    type="button"
+                    onClick={() => handleToggleFormat(fmt.id)}
+                    className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                      selected
+                        ? "bg-white/[0.16] text-white border-white/35"
+                        : "bg-[#0B0B0E] text-[#8E8E98] border-white/[0.08] hover:text-white"
+                    }`}
+                  >
+                    {fmt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Step 2: Solana Wallet */}
         <div className="rounded-xl bg-black border border-white/[0.08] p-4 space-y-3">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-white">
-              1. Solana Wallet (Read-Only)
+              2. Solana Wallet (Read-Only)
             </span>
             {onboarding.walletVerified ? (
               <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">

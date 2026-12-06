@@ -1,4 +1,18 @@
-export type TradeVenue = "coingecko_paper" | "alpaca_paper" | "jupiter_sim";
+export type TradeVenue =
+  | "coingecko_paper"
+  | "alpaca_paper"
+  | "jupiter_sim"
+  | "perp_sim";
+
+export type TradingMarketFocus = "meme" | "perpetual" | "spot" | "all";
+
+export type ContentFormatPreference =
+  | "tweet"
+  | "thread"
+  | "short_script"
+  | "youtube_script"
+  | "newsletter"
+  | "alpha_call";
 
 export interface MandateRules {
   max_single_asset_pct: number;
@@ -14,6 +28,11 @@ export interface PaperPosition {
   qty: number;
   avg_entry_price: number;
   mint?: string;
+  venue?: TradeVenue;
+  direction?: "long" | "short";
+  leverage?: number;
+  margin_usd?: number;
+  liquidation_price?: number;
 }
 
 export interface EnrichedPosition extends PaperPosition {
@@ -31,6 +50,10 @@ export interface PaperTrade {
   coin_id: string;
   symbol: string;
   side: "buy" | "sell";
+  direction?: "long" | "short";
+  leverage?: number;
+  margin_usd?: number;
+  liquidation_price?: number;
   amount_usd: number;
   spot_price: number;
   exec_price: number;
@@ -85,6 +108,21 @@ export interface CoinMarketItem {
   market_cap: number;
   volume_24h: number;
   change_24h: number;
+}
+
+export interface PerpMarketItem {
+  symbol: string;
+  coinId: string;
+  markPrice: number;
+  fundingRate1h: number;
+  fundingRate8hPct: number;
+  openInterestCoins: number;
+  openInterestUsd: number;
+  dayVolumeUsd: number;
+  prevDayPrice: number;
+  change24hPct: number;
+  maxLeverage: number;
+  source: string;
 }
 
 export interface WalletTokenBalance {
@@ -191,6 +229,8 @@ export interface ProactiveOpportunityMeta {
   suggestedUsd: number;
   headline: string;
   signalType: "pullback" | "momentum" | "position_review" | "watchlist";
+  marketKind?: "meme" | "perpetual" | "spot";
+  leverage?: number;
 }
 
 export interface ChatMessage {
@@ -207,6 +247,9 @@ export interface OnboardingProfile {
   tradingGoal: string;
   contentGoal: string;
   riskStyle: string;
+  tradingFocus: TradingMarketFocus;
+  contentFormats: ContentFormatPreference[];
+  contentAngles: string[];
   messagesUsed: number;
   completed: boolean;
   walletAddress?: string;
@@ -221,6 +264,9 @@ export interface UserProfileRecord {
   tradingGoal?: string;
   contentGoal?: string;
   riskStyle?: string;
+  tradingFocus?: TradingMarketFocus;
+  contentFormats?: ContentFormatPreference[];
+  contentAngles?: string[];
   onboardingMessagesUsed: number;
   onboardingCompleted: boolean;
 }
@@ -282,6 +328,7 @@ export interface HenzyUserMemory {
   memorableExperiences: string[];
   favoriteAssets: string[];
   contentAngles: string[];
+  contentFormats: string[];
   learnedFactsCount: number;
   updatedAt: string;
 }
@@ -289,10 +336,17 @@ export interface HenzyUserMemory {
 export type DrawingToolType =
   | "cursor"
   | "trendline"
+  | "ray"
   | "hline"
+  | "vline"
+  | "channel"
   | "fib"
+  | "zone"
+  | "long_pos"
+  | "short_pos"
   | "measure"
-  | "zone";
+  | "brush"
+  | "text";
 
 export interface ChartAnchor {
   ts: number;
@@ -304,6 +358,10 @@ export interface ChartDrawing {
   type: Exclude<DrawingToolType, "cursor">;
   p1: ChartAnchor;
   p2?: ChartAnchor;
+  p3?: ChartAnchor; // channel offset or R:R stop/target
+  points?: ChartAnchor[]; // freehand brush points
+  text?: string; // text annotation callout
   color?: string;
+  lineWidth?: number;
 }
 

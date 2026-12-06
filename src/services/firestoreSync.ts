@@ -127,6 +127,15 @@ async function runEnsureUserProfile(params: {
       if (onboarding?.riskStyle) {
         payload.riskStyle = onboarding.riskStyle.slice(0, 200);
       }
+      if (onboarding?.tradingFocus) {
+        payload.tradingFocus = onboarding.tradingFocus;
+      }
+      if (Array.isArray(onboarding?.contentFormats) && onboarding.contentFormats.length > 0) {
+        payload.contentFormats = onboarding.contentFormats.slice(0, 8).map((v) => String(v).slice(0, 40));
+      }
+      if (Array.isArray(onboarding?.contentAngles) && onboarding.contentAngles.length > 0) {
+        payload.contentAngles = onboarding.contentAngles.slice(0, 10).map((v) => String(v).slice(0, 80));
+      }
 
       await setDoc(ref, payload);
       parentProfileVerified = true;
@@ -138,6 +147,9 @@ async function runEnsureUserProfile(params: {
         tradingGoal: onboarding?.tradingGoal,
         contentGoal: onboarding?.contentGoal,
         riskStyle: onboarding?.riskStyle,
+        tradingFocus: onboarding?.tradingFocus,
+        contentFormats: onboarding?.contentFormats,
+        contentAngles: onboarding?.contentAngles,
         onboardingMessagesUsed: Number(onboarding?.messagesUsed ?? 0),
         onboardingCompleted: Boolean(onboarding?.completed),
       };
@@ -166,6 +178,15 @@ async function runEnsureUserProfile(params: {
     if (onboarding?.riskStyle && !existing.riskStyle) {
       patch.riskStyle = onboarding.riskStyle.slice(0, 200);
     }
+    if (onboarding?.tradingFocus) {
+      patch.tradingFocus = onboarding.tradingFocus;
+    }
+    if (Array.isArray(onboarding?.contentFormats) && onboarding.contentFormats.length > 0) {
+      patch.contentFormats = onboarding.contentFormats.slice(0, 8).map((v) => String(v).slice(0, 40));
+    }
+    if (Array.isArray(onboarding?.contentAngles) && onboarding.contentAngles.length > 0) {
+      patch.contentAngles = onboarding.contentAngles.slice(0, 10).map((v) => String(v).slice(0, 80));
+    }
     if (onboarding?.completed && !existing.onboardingCompleted) {
       patch.onboardingCompleted = true;
     }
@@ -192,6 +213,15 @@ async function runEnsureUserProfile(params: {
         | string
         | undefined,
       riskStyle: (patch.riskStyle ?? existing.riskStyle) as string | undefined,
+      tradingFocus: (patch.tradingFocus ?? existing.tradingFocus) as
+        | UserProfileRecord["tradingFocus"]
+        | undefined,
+      contentFormats: (patch.contentFormats ?? existing.contentFormats) as
+        | UserProfileRecord["contentFormats"]
+        | undefined,
+      contentAngles: (patch.contentAngles ?? existing.contentAngles) as
+        | string[]
+        | undefined,
       onboardingMessagesUsed: Number(
         patch.onboardingMessagesUsed ?? existing.onboardingMessagesUsed ?? 0
       ),
@@ -289,6 +319,24 @@ export async function syncTradeToFirestore(trade: PaperTrade): Promise<void> {
     createdAt: serverTimestamp(),
   };
 
+  if (
+    trade.direction === "long" ||
+    trade.direction === "short"
+  ) {
+    payload.direction = trade.direction;
+  }
+  if (typeof trade.leverage === "number" && trade.leverage >= 1) {
+    payload.leverage = Math.min(50, trade.leverage);
+  }
+  if (typeof trade.margin_usd === "number" && trade.margin_usd > 0) {
+    payload.marginUsd = trade.margin_usd;
+  }
+  if (
+    typeof trade.liquidation_price === "number" &&
+    trade.liquidation_price >= 0
+  ) {
+    payload.liquidationPrice = trade.liquidation_price;
+  }
   if (
     typeof trade.realized_pnl_usd === "number" &&
     Number.isFinite(trade.realized_pnl_usd)
@@ -455,6 +503,16 @@ export async function hydrateWorkspaceFromFirestore(
         id: String(row.tradeId || d.id),
         timestamp: String(row.timestampIso || new Date().toISOString()),
         venue: row.venue as PaperTrade["venue"],
+        direction:
+          row.direction === "long" || row.direction === "short"
+            ? row.direction
+            : undefined,
+        leverage: typeof row.leverage === "number" ? row.leverage : undefined,
+        margin_usd: typeof row.marginUsd === "number" ? row.marginUsd : undefined,
+        liquidation_price:
+          typeof row.liquidationPrice === "number"
+            ? row.liquidationPrice
+            : undefined,
         coin_id: String(row.coinId || ""),
         symbol: String(row.symbol || ""),
         side: row.side === "sell" ? "sell" : "buy",

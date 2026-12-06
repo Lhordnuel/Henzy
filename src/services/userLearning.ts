@@ -2,6 +2,7 @@ import type { ChatMessage, HenzyUserMemory } from "../types/henzy";
 import { loadUserMemory, saveUserMemory } from "./storage";
 
 let learningInFlight = false;
+let lastLearnAt = 0;
 
 function dedupeList(items: string[], max = 8): string[] {
   const seen = new Set<string>();
@@ -28,6 +29,7 @@ function countMemoryFacts(mem: HenzyUserMemory): number {
   total += mem.memorableExperiences.length;
   total += mem.favoriteAssets.length;
   total += mem.contentAngles.length;
+  total += (mem.contentFormats ?? []).length;
   return total;
 }
 
@@ -36,11 +38,13 @@ export async function learnFromConversation(
 ): Promise<HenzyUserMemory> {
   const current = loadUserMemory();
   const validMsgs = messages.filter((m) => !m.isError && m.text.trim().length > 0);
-  if (validMsgs.length < 2 || learningInFlight) {
+  const now = Date.now();
+  if (validMsgs.length < 2 || learningInFlight || now - lastLearnAt < 60_000) {
     return current;
   }
 
   learningInFlight = true;
+  lastLearnAt = now;
   try {
     const res = await fetch("/api/gemini/learn-user", {
       method: "POST",
@@ -84,6 +88,10 @@ export async function learnFromConversation(
         ...(parsed.contentAngles ?? []),
         ...current.contentAngles,
       ]),
+      contentFormats: dedupeList([
+        ...(parsed.contentFormats ?? []),
+        ...(current.contentFormats ?? []),
+      ]),
       learnedFactsCount: 0,
       updatedAt: new Date().toISOString(),
     };
@@ -107,7 +115,8 @@ export function recordExplicitUserFact(
     | "dislike"
     | "experience"
     | "asset"
-    | "content_angle",
+    | "content_angle"
+    | "content_format",
   fact: string
 ): HenzyUserMemory {
   const current = loadUserMemory();
@@ -121,6 +130,7 @@ export function recordExplicitUserFact(
     memorableExperiences: [...current.memorableExperiences],
     favoriteAssets: [...current.favoriteAssets],
     contentAngles: [...current.contentAngles],
+    contentFormats: [...(current.contentFormats ?? [])],
     updatedAt: new Date().toISOString(),
   };
 
@@ -157,6 +167,12 @@ export function recordExplicitUserFact(
       break;
     case "content_angle":
       updated.contentAngles = dedupeList([clean, ...updated.contentAngles]);
+      break;
+    case "content_format":
+      updated.contentFormats = dedupeList([
+        clean,
+        ...(updated.contentFormats ?? []),
+      ]);
       break;
   }
 

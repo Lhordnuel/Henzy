@@ -20,6 +20,7 @@ import {
   resolveSolanaToken,
 } from "./jupiter";
 import { runMemeResearch } from "./memeResearch";
+import { fetchPerpMarkets } from "./perps";
 import {
   checkMandate,
   getLivePaperPortfolio,
@@ -59,24 +60,48 @@ If the user asks for real execution, refuse and explain paper-only.
 If data is stale (>5 min) or missing, say so explicitly.
 NEVER fabricate prices, volumes, balances, news, or the user's past posts.
 Recommendations are recommendations. Give the reasoning and a size, then hand off: "Your call."
-Before ANY content draft, call get_user_past_posts and analyze_user_voice. If no samples, ask for 2–3 posts instead of guessing.
-Before ANY paper trade, call check_mandate.If it violates a rule, refuse or propose a smaller size that fits, with the exact math.
+Before ANY content draft, call get_user_past_posts and analyze_user_voice if past posts exist; if no past posts are saved yet, use the user's learned communication style, content formats, and content angles to draft directly (or ask for 2-3 samples only if you know nothing about their style yet). Support both social posts and video/YouTube scripts ([HOOK], [VISUAL / B-ROLL], [SCRIPT], [CTA]).
+Before ANY paper trade (spot, Jupiter meme, or perpetual futures), call check_mandate. If it violates a rule, refuse or propose a smaller size that fits, with the exact math.
 Response formats:
 Trade question: Answer → Why (data + signal) → Mandate check → Recommendation + size → Caveat → "Your call."
 Morning brief: date header → market snapshot (3 bullets) → trending → upcoming news with sources → portfolio vs mandate → one decision prompt.
 After report: what happened → P&L → what I got right → what I got wrong → one lesson → offer to draft as a post.
-Content draft: "Studied N past posts. Voice notes: [3 traits]. Here's the draft:" → draft → offer to adjust.
+Content draft: "Studied N past posts / your voice profile. Voice notes: [3 traits]. Here's the draft:" → draft → offer to adjust.
 Keep responses tight. No walls of text. No hype.
 
 Additional Capabilities:
 - For Solana meme coins and SPL tokens, call research_meme_coin (DexScreener liquidity, 1h/24h order flow, pool age, FDV, Jupiter swap impact) to recommend whether to pass, wait for a pullback/entry trigger, or stage a small mandate-capped paper starter.
 - For simulated Solana DEX execution, call simulate_jupiter_swap.
-- For simulated spot orders via Alpaca Paper Desk, call place_alpaca_paper_order (only after check_mandate passes).`;
+- For simulated spot orders via Alpaca Paper Desk, call place_alpaca_paper_order (only after check_mandate passes).
+- For perpetual futures (BTC-PERP, SOL-PERP, ETH-PERP, etc.), call get_perp_markets for live Hyperliquid funding, OI, and mark prices, then check_mandate and place_perp_paper_order (1x-10x leverage, Long or Short).`;
 
 export function buildHenzySystemInstruction(): string {
   const onboarding = loadOnboarding();
   const memory = loadUserMemory();
   const lines: string[] = [];
+
+  const focusLabels: Record<string, string> = {
+    meme: "MEME COINS ONLY — Focus exclusively on Solana meme coins, DexScreener liquidity/flow, Jupiter swaps, and meme setups. Do not pitch perpetual futures or slow spot majors unless the user explicitly asks.",
+    perpetual:
+      "PERPETUAL FUTURES ONLY — Focus exclusively on *-PERP contracts, Hyperliquid live funding rates, open interest, Long/Short directional setups, leverage (1x-10x), margin sizing, and liquidation levels. Do not pitch spot or meme DEX buys unless explicitly asked.",
+    spot: "SPOT ONLY — Focus exclusively on spot crypto holdings (majors & quality altcoins) and Alpaca Paper spot sizing. Do not pitch leveraged perpetuals or high-risk meme coins unless explicitly asked.",
+    all: "ALL MARKETS — Cover Spot, Perpetual Futures (*-PERP), and Solana Meme Coins seamlessly based on the best risk-adjusted setup.",
+  };
+  lines.push(`ACTIVE USER MARKET FOCUS: ${focusLabels[onboarding.tradingFocus] ?? focusLabels.all}`);
+
+  const mergedFormats = Array.from(
+    new Set([...onboarding.contentFormats, ...memory.contentFormats])
+  );
+  const mergedAngles = Array.from(
+    new Set([...onboarding.contentAngles, ...memory.contentAngles])
+  );
+  if (mergedFormats.length > 0 || mergedAngles.length > 0) {
+    lines.push("Creator Profile:");
+    if (mergedFormats.length > 0)
+      lines.push(`- Content formats created: ${mergedFormats.join(", ")}`);
+    if (mergedAngles.length > 0)
+      lines.push(`- Content angles & themes: ${mergedAngles.join("; ")}`);
+  }
 
   if (onboarding.tradingGoal || onboarding.contentGoal || onboarding.riskStyle) {
     lines.push("Onboarding Goals:");
@@ -95,10 +120,11 @@ export function buildHenzySystemInstruction(): string {
     if (memory.memorableExperiences.length > 0) lines.push(`- Trading experiences & lessons: ${memory.memorableExperiences.join("; ")}`);
     if (memory.favoriteAssets.length > 0) lines.push(`- Watchlist/favorite assets: ${memory.favoriteAssets.join(", ")}`);
     if (memory.contentAngles.length > 0) lines.push(`- Content angles: ${memory.contentAngles.join("; ")}`);
+    if (memory.contentFormats.length > 0) lines.push(`- Content formats: ${memory.contentFormats.join(", ")}`);
   }
 
   if (lines.length === 0) return HENZY_SYSTEM_INSTRUCTION;
-  return `${HENZY_SYSTEM_INSTRUCTION}\n\n${lines.join("\n")}\n\nWhenever the user shares something durable about their trading background, communication preference, likes/dislikes, or a past experience, call remember_user_fact so you keep learning them.`;
+  return `${HENZY_SYSTEM_INSTRUCTION}\n\n${lines.join("\n")}\n\nWhenever the user shares something durable about their trading background, communication preference, likes/dislikes, content angles, content formats, or a past experience, call remember_user_fact so you keep learning them.`;
 }
 
 export const HENZY_TOOLS = [
@@ -220,6 +246,46 @@ export const HENZY_TOOLS = [
         },
       },
       {
+        name: "get_perp_markets",
+        description:
+          "Fetch live perpetual futures telemetry (mark price, 8h funding rate %, open interest USD, 24h volume, 24h % change, max leverage) from Hyperliquid for BTC-PERP, SOL-PERP, ETH-PERP, SUI-PERP, JUP-PERP, WIF-PERP, DOGE-PERP, AVAX-PERP.",
+        parameters: {
+          type: "OBJECT",
+          properties: {},
+        },
+      },
+      {
+        name: "place_perp_paper_order",
+        description:
+          "Open or close a simulated perpetual futures position (Long or Short, 1x-10x leverage) after check_mandate has passed.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            symbol: {
+              type: "STRING",
+              description: "Perp contract symbol, e.g. 'BTC-PERP', 'SOL-PERP', 'ETH-PERP'.",
+            },
+            action: {
+              type: "STRING",
+              description: "'open' or 'close'.",
+            },
+            direction: {
+              type: "STRING",
+              description: "'long' or 'short'.",
+            },
+            margin_usd: {
+              type: "NUMBER",
+              description: "Margin collateral USD (when opening) or equity USD to close.",
+            },
+            leverage: {
+              type: "INTEGER",
+              description: "Leverage multiplier from 1 to 10 (default 3).",
+            },
+          },
+          required: ["symbol", "action", "direction", "margin_usd"],
+        },
+      },
+      {
         name: "get_solana_wallet_context",
         description:
           "Read the user's connected Solana wallet address, SOL balance, and top SPL tokens (read-only, never signs transactions).",
@@ -240,18 +306,30 @@ export const HENZY_TOOLS = [
       {
         name: "check_mandate",
         description:
-          "Simulate a proposed paper trade against the user's mandate rules. Must be called BEFORE place_paper_trade, place_alpaca_paper_order, or simulated Jupiter execution.",
+          "Simulate a proposed paper trade against the user's mandate rules. Must be called BEFORE place_paper_trade, place_alpaca_paper_order, place_perp_paper_order, or simulated Jupiter execution.",
         parameters: {
           type: "OBJECT",
           properties: {
             coin_id: {
               type: "STRING",
-              description: "CoinGecko ID or symbol, e.g. 'solana'.",
+              description: "CoinGecko ID or symbol, e.g. 'solana' or 'BTC-PERP'.",
             },
-            side: { type: "STRING", description: "'buy' or 'sell'." },
+            side: { type: "STRING", description: "'buy' (or opening perp margin) or 'sell' (or closing)." },
             amount_usd: {
               type: "NUMBER",
-              description: "Proposed USD size of the paper trade.",
+              description: "Proposed USD size (or margin USD for perps) of the paper trade.",
+            },
+            venue: {
+              type: "STRING",
+              description: "Optional venue: 'coingecko_paper', 'alpaca_paper', 'jupiter_sim', or 'perp_sim'.",
+            },
+            direction: {
+              type: "STRING",
+              description: "Optional perp direction: 'long' or 'short'.",
+            },
+            leverage: {
+              type: "INTEGER",
+              description: "Optional perp leverage (1-10).",
             },
           },
           required: ["coin_id", "side", "amount_usd"],
@@ -393,7 +471,7 @@ export const HENZY_TOOLS = [
       {
         name: "draft_content",
         description:
-          "Draft a post strictly in the user's voice. Requires past posts and runs analyze_user_voice first.",
+          "Draft a post or production script strictly in the user's voice and learned content angles. Works with pasted past posts OR learned communication style & angles.",
         parameters: {
           type: "OBJECT",
           properties: {
@@ -404,11 +482,12 @@ export const HENZY_TOOLS = [
             },
             format: {
               type: "STRING",
-              description: "Format e.g. 'tweet', 'thread', 'note'.",
+              description:
+                "Format: 'tweet', 'thread', 'short_script', 'youtube_script', 'newsletter', or 'alpha_call'.",
             },
             topic: {
               type: "STRING",
-              description: "Topic or angle for the post.",
+              description: "Topic or angle for the post or script.",
             },
           },
           required: ["source", "format", "topic"],
@@ -444,14 +523,14 @@ export const HENZY_TOOLS = [
       {
         name: "remember_user_fact",
         description:
-          "Save a durable fact learned about the user (their name, trading background, communication style, likes, dislikes, past trading experience, favorite asset, or content angle).",
+          "Save a durable fact learned about the user (their name, trading background, communication style, likes, dislikes, past trading experience, favorite asset, content format, or content angle).",
         parameters: {
           type: "OBJECT",
           properties: {
             category: {
               type: "STRING",
               description:
-                "One of: 'preferred_name', 'trading_background', 'communication_style', 'like', 'dislike', 'experience', 'asset', 'content_angle'.",
+                "One of: 'preferred_name', 'trading_background', 'communication_style', 'like', 'dislike', 'experience', 'asset', 'content_angle', 'content_format'.",
             },
             fact: {
               type: "STRING",
@@ -478,6 +557,10 @@ export function getToolStatusLabel(name: string): string {
       return "quoting Jupiter Solana route...";
     case "place_alpaca_paper_order":
       return "routing Alpaca paper spot order...";
+    case "get_perp_markets":
+      return "fetching Hyperliquid perp funding & OI...";
+    case "place_perp_paper_order":
+      return "routing paper perp order...";
     case "get_solana_wallet_context":
       return "reading Solana wallet (read-only)...";
     case "get_paper_portfolio":
@@ -546,17 +629,26 @@ export async function buildMorningBrief(
   coinIds?: string[]
 ): Promise<MorningBriefData> {
   const mandate = loadMandate();
+  const onboarding = loadOnboarding();
   const portfolio = await getLivePaperPortfolio();
+
+  const focusDefaults: Record<string, string[]> = {
+    meme: ["bonk", "dogwifcoin", "popcat", "pudgy-penguins", "jupiter-exchange-solana"],
+    perpetual: ["bitcoin", "solana", "ethereum", "sui", "dogwifcoin"],
+    spot: ["bitcoin", "ethereum", "solana", "sui", "chainlink"],
+    all: [
+      "bitcoin",
+      "ethereum",
+      "solana",
+      ...mandate.whitelist.filter((w) => w !== "*").map(normalizeCoinId),
+    ],
+  };
+
   const targetCoins =
     coinIds && coinIds.length > 0
       ? coinIds.map(normalizeCoinId)
       : Array.from(
-          new Set([
-            "bitcoin",
-            "ethereum",
-            "solana",
-            ...mandate.whitelist.filter((w) => w !== "*").map(normalizeCoinId),
-          ])
+          new Set(focusDefaults[onboarding.tradingFocus] ?? focusDefaults.all)
         ).slice(0, 5);
 
   const [marketData, trendingData, globalData] = await Promise.all([
@@ -887,6 +979,48 @@ export async function executeToolCall(
         break;
       }
 
+      case "get_perp_markets": {
+        const perpRes = await fetchPerpMarkets();
+        dataSource = "Hyperliquid Live Perp Telemetry";
+        outputSummary = `Fetched ${perpRes.markets.length} perp contract(s)`;
+        output = perpRes;
+        break;
+      }
+
+      case "place_perp_paper_order": {
+        const symbol = String(args.symbol || "SOL-PERP").toUpperCase();
+        const action =
+          String(args.action || "open").toLowerCase() === "close"
+            ? "close"
+            : "open";
+        const direction =
+          String(args.direction || "long").toLowerCase() === "short"
+            ? "short"
+            : "long";
+        const marginUsd = Number(args.margin_usd || 250);
+        const leverage = Math.max(1, Math.min(10, Number(args.leverage || 3)));
+        const base = symbol.replace(/-PERP$/i, "");
+        const res = await placePaperTrade(
+          base,
+          action === "open" ? "buy" : "sell",
+          marginUsd,
+          {
+            venue: "perp_sim",
+            symbolOverride: symbol.endsWith("-PERP") ? symbol : `${symbol}-PERP`,
+            direction,
+            leverage,
+            perpAction: action,
+          }
+        );
+        dataSource = "Hyperliquid Telemetry + Paper Perp Engine";
+        mandateStatus = res.executed ? "PASS" : "VIOLATION";
+        outputSummary = res.executed
+          ? `Perp ${action.toUpperCase()} ${direction.toUpperCase()} ${leverage}x ${symbol} ($${marginUsd} margin)`
+          : `BLOCKED: ${res.error}`;
+        output = res;
+        break;
+      }
+
       case "get_solana_wallet_context": {
         const res = await fetchSolanaWalletContext();
         dataSource = "Solana RPC (Read-Only)";
@@ -910,7 +1044,28 @@ export async function executeToolCall(
         const side =
           String(args.side || "buy").toLowerCase() === "sell" ? "sell" : "buy";
         const amountUsd = Number(args.amount_usd || 0);
-        const res = await checkMandate(coinId, side, amountUsd);
+        const venueArg = args.venue ? String(args.venue) : undefined;
+        const dirArg =
+          args.direction === "short"
+            ? "short"
+            : args.direction === "long"
+              ? "long"
+              : undefined;
+        const levArg = args.leverage ? Number(args.leverage) : undefined;
+        const res = await checkMandate(coinId, side, amountUsd, {
+          venue:
+            venueArg === "perp_sim" ||
+            venueArg === "jupiter_sim" ||
+            venueArg === "alpaca_paper" ||
+            venueArg === "coingecko_paper"
+              ? venueArg
+              : coinId.toUpperCase().includes("-PERP")
+                ? "perp_sim"
+                : undefined,
+          symbolOverride: coinId.toUpperCase(),
+          direction: dirArg,
+          leverage: levArg,
+        });
         dataSource = "Mandate Engine + CoinGecko API";
         mandateStatus = res.pass ? "PASS" : "VIOLATION";
         outputSummary = res.pass
@@ -1048,19 +1203,29 @@ export async function executeToolCall(
         const topic = String(args.topic || "trading discipline");
 
         const samples = parsePastPosts(loadPastPostsRaw());
-        if (samples.length === 0) {
+        const onboarding = loadOnboarding();
+        const memory = loadUserMemory();
+        const hasLearnedVoice =
+          memory.learnedFactsCount > 0 ||
+          onboarding.contentAngles.length > 0 ||
+          onboarding.contentFormats.length > 0;
+
+        if (samples.length === 0 && !hasLearnedVoice) {
           dataSource = "Past Posts";
-          outputSummary = "Refused draft: no user post samples found";
+          outputSummary = "Refused draft: no user post samples or voice profile found";
           output = {
             error: "NO_SAMPLES",
             message:
-              "No past posts found. Ask the user for 2–3 recent posts so Henzy can match their voice instead of guessing.",
+              "No past posts or learned voice style found yet. Ask the user for 2–3 recent posts or what style & angles they create before drafting.",
           };
           break;
         }
 
         let voiceProfile = loadVoiceProfile();
-        if (!voiceProfile || voiceProfile.sample_count !== samples.length) {
+        if (
+          samples.length > 0 &&
+          (!voiceProfile || voiceProfile.sample_count !== samples.length)
+        ) {
           voiceProfile = await runAnalyzeUserVoice(samples);
         }
 
@@ -1077,6 +1242,14 @@ export async function executeToolCall(
           body: JSON.stringify({
             samples,
             voiceProfile,
+            userMemory: memory,
+            tradingFocus: onboarding.tradingFocus,
+            contentFormats: Array.from(
+              new Set([...onboarding.contentFormats, ...memory.contentFormats])
+            ),
+            contentAngles: Array.from(
+              new Set([...onboarding.contentAngles, ...memory.contentAngles])
+            ),
             source,
             format,
             topic,
@@ -1092,6 +1265,15 @@ export async function executeToolCall(
         }
 
         const { draft } = (await draftRes.json()) as { draft: string };
+        const derivedNotes =
+          voiceProfile?.voice_summary && voiceProfile.voice_summary.length > 0
+            ? voiceProfile.voice_summary
+            : [
+                memory.communicationStyle || "Direct creator tone",
+                ...(onboarding.contentAngles.slice(0, 2).length > 0
+                  ? onboarding.contentAngles.slice(0, 2)
+                  : ["Discipline & real execution lessons"]),
+              ];
         const savedDraft: DraftedPost = {
           id: `draft_${Date.now()}`,
           created_at: new Date().toISOString(),
@@ -1099,16 +1281,19 @@ export async function executeToolCall(
           format,
           topic,
           draft,
-          voice_notes: voiceProfile.voice_summary,
+          voice_notes: derivedNotes,
           studied_posts_count: samples.length,
         };
         saveDraft(savedDraft);
 
-        dataSource = "Voice Analyzer + Gemini Drafter";
-        outputSummary = `Drafted ${format} from ${samples.length} sample(s)`;
+        dataSource =
+          samples.length > 0
+            ? "Voice Analyzer + Gemini Drafter"
+            : "Adaptive Creator Memory + Gemini Drafter";
+        outputSummary = `Drafted ${format} (${samples.length} samples, ${memory.contentAngles.length + onboarding.contentAngles.length} angles)`;
         output = {
           studied_posts_count: samples.length,
-          voice_notes: voiceProfile.voice_summary,
+          voice_notes: derivedNotes,
           voice_profile: voiceProfile,
           draft,
           format,
@@ -1177,7 +1362,8 @@ export async function executeToolCall(
           | "dislike"
           | "experience"
           | "asset"
-          | "content_angle";
+          | "content_angle"
+          | "content_format";
         const fact = String(args.fact || "");
         const updated = recordExplicitUserFact(category, fact);
         dataSource = "Adaptive User Memory";

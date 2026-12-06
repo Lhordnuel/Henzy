@@ -43,6 +43,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'email', 'walletAddress', 'walletVerified',
           'tradingGoal', 'contentGoal', 'riskStyle',
+          'tradingFocus', 'contentFormats', 'contentAngles',
           'onboardingMessagesUsed', 'onboardingCompleted',
           'createdAt', 'updatedAt'
         ]) &&
@@ -55,6 +56,9 @@ service cloud.firestore {
         (!('tradingGoal' in data) || (data.tradingGoal is string && data.tradingGoal.size() <= 1000)) &&
         (!('contentGoal' in data) || (data.contentGoal is string && data.contentGoal.size() <= 1000)) &&
         (!('riskStyle' in data) || (data.riskStyle is string && data.riskStyle.size() <= 200)) &&
+        (!('tradingFocus' in data) || (data.tradingFocus is string && data.tradingFocus in ['meme', 'perpetual', 'spot', 'all'])) &&
+        (!('contentFormats' in data) || (data.contentFormats is list && data.contentFormats.size() <= 8 && (data.contentFormats.size() == 0 || (data.contentFormats[0] is string && data.contentFormats[0].size() <= 40)))) &&
+        (!('contentAngles' in data) || (data.contentAngles is list && data.contentAngles.size() <= 10 && (data.contentAngles.size() == 0 || (data.contentAngles[0] is string && data.contentAngles[0].size() <= 80)))) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -80,12 +84,17 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'tradeId', 'venue', 'coinId', 'symbol', 'side',
+          'direction', 'leverage', 'marginUsd', 'liquidationPrice',
           'amountUsd', 'spotPrice', 'execPrice', 'feeUsd',
           'slippagePct', 'qty', 'realizedPnlUsd', 'timestampIso', 'createdAt'
         ]) &&
         data.uid is string && data.uid == userId && data.uid == request.auth.uid &&
         data.tradeId is string && data.tradeId == tradeId &&
-        data.venue is string && data.venue in ['coingecko_paper', 'alpaca_paper', 'jupiter_sim'] &&
+        data.venue is string && data.venue in ['coingecko_paper', 'alpaca_paper', 'jupiter_sim', 'perp_sim'] &&
+        (!('direction' in data) || (data.direction is string && data.direction in ['long', 'short'])) &&
+        (!('leverage' in data) || (data.leverage is number && data.leverage >= 1 && data.leverage <= 50)) &&
+        (!('marginUsd' in data) || (data.marginUsd is number && data.marginUsd > 0)) &&
+        (!('liquidationPrice' in data) || (data.liquidationPrice is number && data.liquidationPrice >= 0)) &&
         data.coinId is string && data.coinId.size() >= 1 && data.coinId.size() <= 128 &&
         data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 32 &&
         data.side is string && data.side in ['buy', 'sell'] &&
@@ -159,6 +168,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'email', 'walletAddress', 'walletVerified',
           'tradingGoal', 'contentGoal', 'riskStyle',
+          'tradingFocus', 'contentFormats', 'contentAngles',
           'onboardingMessagesUsed', 'onboardingCompleted', 'updatedAt'
         ]);
       allow delete: if false;

@@ -10,12 +10,27 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { fetchSolanaWalletContext } from "../services/solana";
-import { loadMandate, resetPortfolio, saveMandate } from "../services/storage";
+import {
+  loadMandate,
+  loadOnboarding,
+  resetPortfolio,
+  saveMandate,
+  saveOnboarding,
+} from "../services/storage";
 import type {
   MandateRules,
   PortfolioSnapshot,
+  TradingMarketFocus,
   WalletContextData,
 } from "../types/henzy";
+import { applyPresetWhitelistIfUntouched } from "./WalletAuthGate";
+
+const DESK_FOCUS_OPTIONS: Array<{ id: TradingMarketFocus; label: string }> = [
+  { id: "meme", label: "Meme" },
+  { id: "perpetual", label: "Perps" },
+  { id: "spot", label: "Spot" },
+  { id: "all", label: "All" },
+];
 
 interface SidebarPanelProps {
   portfolio: PortfolioSnapshot;
@@ -36,6 +51,9 @@ export function SidebarPanel({
   const { setVisible } = useWalletModal();
 
   const [mandate, setMandate] = useState<MandateRules>(() => loadMandate());
+  const [tradingFocus, setTradingFocus] = useState<TradingMarketFocus>(
+    () => loadOnboarding().tradingFocus
+  );
   const [whitelistInput, setWhitelistInput] = useState<string>(() =>
     loadMandate().whitelist.join(", ")
   );
@@ -48,10 +66,18 @@ export function SidebarPanel({
       const m = loadMandate();
       setMandate(m);
       setWhitelistInput(m.whitelist.join(", "));
+      setTradingFocus(loadOnboarding().tradingFocus);
     };
     window.addEventListener("henzy-state-updated", sync);
     return () => window.removeEventListener("henzy-state-updated", sync);
   }, []);
+
+  const handleSwitchFocus = (focus: TradingMarketFocus) => {
+    const current = loadOnboarding();
+    saveOnboarding({ ...current, tradingFocus: focus });
+    applyPresetWhitelistIfUntouched(focus);
+    setTradingFocus(focus);
+  };
 
   const handleWalletRefresh = async () => {
     if (!publicKey) return;
@@ -117,6 +143,41 @@ export function SidebarPanel({
   return (
     <aside className="flex flex-col h-full bg-black lg:border-r lg:border-white/[0.08] overflow-y-auto">
       <div className="p-4 space-y-4 flex-1">
+        {/* Active Desk Focus Switcher */}
+        <section className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-medium text-[#A1A1AA]">Desk Focus</span>
+            <span className="text-[11px] text-white font-semibold uppercase tracking-wide">
+              {tradingFocus === "meme"
+                ? "Memes Only"
+                : tradingFocus === "perpetual"
+                  ? "Perps Only"
+                  : tradingFocus === "spot"
+                    ? "Spot Only"
+                    : "Full Desk"}
+            </span>
+          </div>
+          <div className="grid grid-cols-4 gap-1 p-0.5 rounded-xl bg-black border border-white/[0.08]">
+            {DESK_FOCUS_OPTIONS.map((opt) => {
+              const active = tradingFocus === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleSwitchFocus(opt.id)}
+                  className={`min-h-[30px] rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? "bg-[#F4F4F5] text-black font-semibold"
+                      : "text-[#8E8E98] hover:text-white"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
         {/* Paper Portfolio Hero Card */}
         <section className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4">
           <div className="flex items-center justify-between gap-2 mb-3">
@@ -188,18 +249,34 @@ export function SidebarPanel({
               <div className="space-y-2 pt-1">
                 {portfolio.positions.map((pos) => (
                   <div
-                    key={pos.coin_id}
+                    key={`${pos.coin_id}_${pos.venue || "spot"}_${pos.direction || "long"}`}
                     className="flex items-center justify-between text-xs py-1.5 border-t border-white/[0.05]"
                   >
                     <div>
-                      <span className="font-semibold text-white">
-                        {pos.symbol}
-                      </span>
-                      <span className="text-[#8E8E98] ml-2 font-medium tabular-nums tabular-nums">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-white">
+                          {pos.symbol}
+                        </span>
+                        {pos.venue === "perp_sim" && (
+                          <span
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                              pos.direction === "short"
+                                ? "bg-red-500/20 text-red-300"
+                                : "bg-emerald-500/20 text-emerald-300"
+                            }`}
+                          >
+                            {(pos.direction || "long").toUpperCase()} {pos.leverage || 1}x
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[#8E8E98] text-[11px] font-medium tabular-nums">
                         {pos.qty.toFixed(4)}
-                      </span>
+                        {pos.venue === "perp_sim" && pos.liquidation_price
+                          ? ` · Liq $${pos.liquidation_price.toFixed(2)}`
+                          : ""}
+                      </div>
                     </div>
-                    <div className="text-right font-medium tabular-nums tabular-nums">
+                    <div className="text-right font-medium tabular-nums">
                       <div className="text-[#F4F4F5]">
                         ${pos.amount_usd.toFixed(2)}{" "}
                         <span className="text-[#71717A]">
@@ -226,13 +303,17 @@ export function SidebarPanel({
               <div className="pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-[11px] text-[#71717A]">
                 <span>Latest execution</span>
                 <span className="text-[#D4D4D8] tabular-nums">
-                  {portfolio.trades[0].side.toUpperCase()}{" "}
+                  {portfolio.trades[0].venue === "perp_sim"
+                    ? `${(portfolio.trades[0].direction || "long").toUpperCase()} ${portfolio.trades[0].leverage || 1}x`
+                    : portfolio.trades[0].side.toUpperCase()}{" "}
                   {portfolio.trades[0].symbol} ·{" "}
                   {portfolio.trades[0].venue === "jupiter_sim"
                     ? "Jupiter Sim"
-                    : portfolio.trades[0].venue === "alpaca_paper"
-                      ? "Alpaca Paper"
-                      : "Paper Desk"}
+                    : portfolio.trades[0].venue === "perp_sim"
+                      ? "Hyperliquid Perp"
+                      : portfolio.trades[0].venue === "alpaca_paper"
+                        ? "Alpaca Paper"
+                        : "Paper Desk"}
                 </span>
               </div>
             )}

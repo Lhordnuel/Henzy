@@ -16,17 +16,23 @@ import {
 } from "lightweight-charts";
 import {
   Activity,
+  ArrowDownRight,
+  ArrowUpRight,
   CandlestickChart,
-  Crosshair,
+  Columns,
   GitBranch,
   Magnet,
   Maximize2,
   Minus,
   MousePointer,
+  Pencil,
   RotateCcw,
   Ruler,
+  SeparatorVertical,
   Square,
   Trash2,
+  TrendingUp,
+  Type as TypeIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { OhlcCandle } from "../services/coingecko";
@@ -65,6 +71,14 @@ const FIB_LEVELS = [
   { ratio: 1, label: "100%" },
 ];
 
+const DRAWING_COLORS = [
+  { hex: "#F4F4F5", label: "Silver" },
+  { hex: "#34D399", label: "Emerald" },
+  { hex: "#F87171", label: "Red" },
+  { hex: "#FBBF24", label: "Amber" },
+  { hex: "#38BDF8", label: "Sky" },
+];
+
 function formatPrice(val: number): string {
   if (!Number.isFinite(val) || val <= 0) return "$0.00";
   if (val >= 1000) {
@@ -85,6 +99,16 @@ function formatAxisPrice(val: number): string {
   if (val >= 1) return val.toFixed(2);
   if (val >= 0.01) return val.toFixed(4);
   return val.toPrecision(4);
+}
+
+function formatDurationSpan(ms: number): string {
+  const abs = Math.abs(ms);
+  const mins = Math.round(abs / 60_000);
+  if (mins < 60) return `${mins}m`;
+  const hrs = abs / 3_600_000;
+  if (hrs < 48) return `${hrs.toFixed(1)}h`;
+  const days = hrs / 24;
+  return `${days.toFixed(1)}d`;
 }
 
 function getPrecisionForPrice(price: number): {
@@ -134,6 +158,7 @@ export function TradingChartCanvas({
   const entryPriceLineRef = useRef<IPriceLine | null>(null);
   const activeStyleRef = useRef<ChartStyle | null>(null);
   const lastFittedKeyRef = useRef<string>("");
+  const prevWidthRef = useRef<number>(0);
 
   const [chartStyle, setChartStyle] = useState<ChartStyle>("candles");
   const [showEma, setShowEma] = useState(true);
@@ -146,15 +171,31 @@ export function TradingChartCanvas({
     null
   );
   const [draftAnchor, setDraftAnchor] = useState<ChartAnchor | null>(null);
+  const [draftChannelStep2, setDraftChannelStep2] = useState<{
+    p1: ChartAnchor;
+    p2: ChartAnchor;
+  } | null>(null);
+  const [brushPoints, setBrushPoints] = useState<ChartAnchor[] | null>(null);
+  const [pendingTextInput, setPendingTextInput] = useState<{
+    anchor: ChartAnchor;
+    x: number;
+    y: number;
+    value: string;
+  } | null>(null);
+
   const [hoverCandle, setHoverCandle] = useState<OhlcCandle | null>(null);
   const [pointerPreview, setPointerPreview] = useState<{
     x: number;
     y: number;
     anchor: ChartAnchor;
   } | null>(null);
+  const pointerDownPtRef = useRef<{ x: number; y: number } | null>(null);
+
   const [draggingHandle, setDraggingHandle] = useState<{
     drawingId: string;
-    part: "p1" | "p2" | "hline";
+    part: "p1" | "p2" | "p3" | "hline" | "vline" | "body";
+    startAnchor?: ChartAnchor;
+    origDrawing?: ChartDrawing;
   } | null>(null);
   const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
   const [, setRenderTick] = useState(0);
@@ -165,6 +206,9 @@ export function TradingChartCanvas({
   useEffect(() => {
     setDrawings(loadChartDrawings(coinId));
     setDraftAnchor(null);
+    setDraftChannelStep2(null);
+    setBrushPoints(null);
+    setPendingTextInput(null);
     setSelectedDrawingId(null);
   }, [coinId]);
 
@@ -183,20 +227,32 @@ export function TradingChartCanvas({
       onDrawingsSummaryChange("");
       return;
     }
-    const parts = drawings.slice(-5).map((d) => {
+    const parts = drawings.slice(-6).map((d) => {
       if (d.type === "hline") return `S/R ${formatPrice(d.p1.price)}`;
+      if (d.type === "vline")
+        return `Time ${new Date(d.p1.ts).toLocaleDateString()}`;
       if (d.type === "fib" && d.p2)
         return `Fib ${formatPrice(d.p1.price)}->${formatPrice(d.p2.price)}`;
       if (d.type === "zone" && d.p2)
         return `Zone ${formatPrice(Math.min(d.p1.price, d.p2.price))}-${formatPrice(Math.max(d.p1.price, d.p2.price))}`;
-      if (d.type === "trendline" && d.p2)
-        return `Trend ${formatPrice(d.p1.price)}->${formatPrice(d.p2.price)}`;
+      if ((d.type === "trendline" || d.type === "ray") && d.p2)
+        return `${d.type === "ray" ? "Ray" : "Trend"} ${formatPrice(d.p1.price)}->${formatPrice(d.p2.price)}`;
+      if (d.type === "channel" && d.p2)
+        return `Channel ${formatPrice(d.p1.price)}->${formatPrice(d.p2.price)}`;
+      if ((d.type === "long_pos" || d.type === "short_pos") && d.p2 && d.p3) {
+        const reward = Math.abs(d.p2.price - d.p1.price);
+        const risk = Math.abs(d.p1.price - d.p3.price);
+        const rr = risk > 0 ? (reward / risk).toFixed(2) : "0";
+        return `${d.type === "long_pos" ? "Long" : "Short"} Entry ${formatPrice(d.p1.price)} TP ${formatPrice(d.p2.price)} SL ${formatPrice(d.p3.price)} (${rr}R)`;
+      }
+      if (d.type === "text" && d.text)
+        return `Note "${d.text}" @ ${formatPrice(d.p1.price)}`;
       return "";
     });
     onDrawingsSummaryChange(parts.filter(Boolean).join(", "));
   }, [drawings, onDrawingsSummaryChange]);
 
-  // Keyboard shortcuts: Escape cancels/returns to cursor, Delete/Backspace deletes selected drawing
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -208,6 +264,9 @@ export function TradingChartCanvas({
       }
       if (e.key === "Escape") {
         setDraftAnchor(null);
+        setDraftChannelStep2(null);
+        setBrushPoints(null);
+        setPendingTextInput(null);
         setActiveTool("cursor");
         setSelectedDrawingId(null);
       } else if (
@@ -223,7 +282,7 @@ export function TradingChartCanvas({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selectedDrawingId, drawings, updateDrawings]);
 
-  // Helper: map timestamp ms <-> chart X pixel even outside data range
+  // Map timestamp ms <-> chart X pixel even outside data range
   const timeToX = useCallback((tsMs: number): number | null => {
     const chart = chartRef.current;
     const list = candlesRef.current;
@@ -232,7 +291,6 @@ export function TradingChartCanvas({
     const direct = chart.timeScale().timeToCoordinate(tsSec);
     if (direct !== null) return direct;
 
-    // Fallback via logical interpolation
     const firstSec = Math.floor(list[0].ts / 1000);
     const lastSec = Math.floor(list[list.length - 1].ts / 1000);
     const avgStep =
@@ -280,7 +338,6 @@ export function TradingChartCanvas({
 
       const tsMs = tsSec * 1000;
 
-      // Magnet snap to nearest candle OHLC when enabled
       if (allowMagnet) {
         let nearest = list[0];
         let bestDt = Math.abs(list[0].ts - tsMs);
@@ -298,7 +355,7 @@ export function TradingChartCanvas({
           nearest.close,
         ];
         let bestPrice: number = resolvedPrice;
-        let bestPxDist = 14; // snap within 14px vertically
+        let bestPxDist = 14;
         for (const cand of ohlcCandidates) {
           const cy = series.priceToCoordinate(cand);
           if (cy !== null) {
@@ -317,7 +374,7 @@ export function TradingChartCanvas({
     []
   );
 
-  // Initialize & configure Lightweight Charts instance
+  // Initialize & configure Lightweight Charts instance with locked edges so chart never vanishes off-screen
   useEffect(() => {
     const container = hostRef.current;
     if (!container) return;
@@ -358,7 +415,11 @@ export function TradingChartCanvas({
         borderColor: "rgba(255, 255, 255, 0.08)",
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 6,
+        rightOffset: 4,
+        fixLeftEdge: true,
+        fixRightEdge: true,
+        rightBarStaysOnScroll: true,
+        minBarSpacing: 2,
       },
       handleScroll: {
         mouseWheel: true,
@@ -427,6 +488,15 @@ export function TradingChartCanvas({
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
         setCanvasSize({ width, height });
+        if (
+          width > 40 &&
+          height > 40 &&
+          prevWidthRef.current <= 40 &&
+          candlesRef.current.length > 0
+        ) {
+          chart.timeScale().fitContent();
+        }
+        prevWidthRef.current = width;
         syncTick();
       }
     });
@@ -446,7 +516,7 @@ export function TradingChartCanvas({
     };
   }, []);
 
-  // Swap main series when toggling Candles <-> Area OR updating data
+  // Update main series, EMAs, volume, and auto-fit cleanly
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -465,7 +535,7 @@ export function TradingChartCanvas({
         try {
           chart.removeSeries(mainSeries);
         } catch {
-          // ignore if already removed
+          // ignore
         }
         mainSeries = null;
         entryPriceLineRef.current = null;
@@ -550,7 +620,6 @@ export function TradingChartCanvas({
       );
     }
 
-    // Volume bars
     volSeriesRef.current?.setData(
       candles.map((c) => ({
         time: Math.floor(c.ts / 1000) as UTCTimestamp,
@@ -562,7 +631,6 @@ export function TradingChartCanvas({
       }))
     );
 
-    // EMA 9 & EMA 20
     const closes = candles.map((c) => c.close);
     const e9 = computeEma(closes, 9);
     const e20 = computeEma(closes, 20);
@@ -600,7 +668,6 @@ export function TradingChartCanvas({
       ema20SeriesRef.current?.applyOptions({ visible: false });
     }
 
-    // Avg Entry line if user holds position
     if (entryPriceLineRef.current) {
       try {
         mainSeries.removePriceLine(entryPriceLineRef.current);
@@ -620,27 +687,26 @@ export function TradingChartCanvas({
       });
     }
 
-    // Only fitContent when asset, timeframe, or initial series changes so live ticks keep zoom/pan
     const fitKey = `${coinId}:${timeframe}:${candles.length > 0 ? "ready" : "empty"}`;
     if (candles.length > 0 && (lastFittedKeyRef.current !== fitKey || styleChanged)) {
       chart.timeScale().fitContent();
+      chart.priceScale("right").applyOptions({ autoScale: true });
       lastFittedKeyRef.current = fitKey;
     }
     setRenderTick((t) => (t + 1) % 1_000_000);
   }, [candles, chartStyle, showEma, entryPrice, coinId, timeframe]);
 
-  // Lock/unlock chart panning when actively drawing or dragging handle
+  // Lock chart scroll during drawing or dragging
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    const isInteractingWithDrawings =
-      activeTool !== "cursor" || draggingHandle !== null;
+    const isInteracting = activeTool !== "cursor" || draggingHandle !== null;
     chart.applyOptions({
       handleScroll: {
         mouseWheel: true,
-        pressedMouseMove: !isInteractingWithDrawings,
-        horzTouchDrag: !isInteractingWithDrawings,
-        vertTouchDrag: !isInteractingWithDrawings,
+        pressedMouseMove: !isInteracting,
+        horzTouchDrag: !isInteracting,
+        vertTouchDrag: !isInteracting,
       },
     });
   }, [activeTool, draggingHandle]);
@@ -653,7 +719,48 @@ export function TradingChartCanvas({
     setRenderTick((t) => (t + 1) % 1_000_000);
   };
 
-  // Overlay pointer handlers (drawing placement & dragging anchors)
+  // Build finalized 2-point drawing (auto-populating R:R stop anchor for long_pos / short_pos)
+  const buildTwoPointDrawing = (
+    tool: DrawingToolType,
+    p1: ChartAnchor,
+    p2: ChartAnchor
+  ): ChartDrawing => {
+    const id = `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    if (tool === "long_pos") {
+      const targetPrice = Math.max(p1.price * 1.04, p2.price);
+      const reward = Math.max(p1.price * 0.01, targetPrice - p1.price);
+      const stopPrice = Math.max(p1.price * 0.0001, p1.price - reward * 0.5);
+      return {
+        id,
+        type: "long_pos",
+        p1,
+        p2: { ts: p2.ts === p1.ts ? p1.ts + 3600_000 * 12 : p2.ts, price: targetPrice },
+        p3: { ts: p2.ts, price: stopPrice },
+        color: "#34D399",
+      };
+    }
+    if (tool === "short_pos") {
+      const targetPrice = Math.min(p1.price * 0.96, p2.price);
+      const reward = Math.max(p1.price * 0.01, p1.price - targetPrice);
+      const stopPrice = p1.price + reward * 0.5;
+      return {
+        id,
+        type: "short_pos",
+        p1,
+        p2: { ts: p2.ts === p1.ts ? p1.ts + 3600_000 * 12 : p2.ts, price: targetPrice },
+        p3: { ts: p2.ts, price: stopPrice },
+        color: "#F87171",
+      };
+    }
+    return {
+      id,
+      type: tool as Exclude<DrawingToolType, "cursor">,
+      p1,
+      p2,
+    };
+  };
+
+  // Overlay pointer handlers supporting BOTH click-drag-release AND 2-click placement, brush, text, & body-drag
   const handleOverlayPointerMove = (
     e: React.PointerEvent<SVGSVGElement>
   ) => {
@@ -662,13 +769,46 @@ export function TradingChartCanvas({
     const y = e.clientY - rect.top;
 
     if (draggingHandle) {
-      const anchor = coordsToAnchor(x, y, magnetSnap);
+      const anchor = coordsToAnchor(x, y, draggingHandle.part !== "body" && magnetSnap);
       if (!anchor) return;
+
+      if (draggingHandle.part === "body" && draggingHandle.startAnchor && draggingHandle.origDrawing) {
+        const dt = anchor.ts - draggingHandle.startAnchor.ts;
+        const dp = anchor.price - draggingHandle.startAnchor.price;
+        const orig = draggingHandle.origDrawing;
+        updateDrawings(
+          drawings.map((d) => {
+            if (d.id !== orig.id) return d;
+            return {
+              ...orig,
+              p1: { ts: orig.p1.ts + dt, price: orig.p1.price + dp },
+              p2: orig.p2
+                ? { ts: orig.p2.ts + dt, price: orig.p2.price + dp }
+                : undefined,
+              p3: orig.p3
+                ? { ts: orig.p3.ts + dt, price: orig.p3.price + dp }
+                : undefined,
+              points: orig.points
+                ? orig.points.map((pt) => ({ ts: pt.ts + dt, price: pt.price + dp }))
+                : undefined,
+            };
+          })
+        );
+        return;
+      }
+
       updateDrawings(
         drawings.map((d) => {
           if (d.id !== draggingHandle.drawingId) return d;
-          if (draggingHandle.part === "hline" || draggingHandle.part === "p1") {
+          if (
+            draggingHandle.part === "hline" ||
+            draggingHandle.part === "vline" ||
+            draggingHandle.part === "p1"
+          ) {
             return { ...d, p1: anchor };
+          }
+          if (draggingHandle.part === "p3") {
+            return { ...d, p3: anchor };
           }
           return { ...d, p2: anchor };
         })
@@ -676,8 +816,16 @@ export function TradingChartCanvas({
       return;
     }
 
+    if (activeTool === "brush" && brushPoints) {
+      const anchor = coordsToAnchor(x, y, false);
+      if (anchor) {
+        setBrushPoints((prev) => (prev ? [...prev, anchor] : [anchor]));
+      }
+      return;
+    }
+
     if (activeTool !== "cursor") {
-      const anchor = coordsToAnchor(x, y, magnetSnap);
+      const anchor = coordsToAnchor(x, y, magnetSnap && activeTool !== "text");
       if (anchor) {
         setPointerPreview({ x, y, anchor });
       }
@@ -692,13 +840,17 @@ export function TradingChartCanvas({
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    const anchor = coordsToAnchor(x, y, magnetSnap);
+    pointerDownPtRef.current = { x, y };
+
+    const allowMag = magnetSnap && activeTool !== "brush" && activeTool !== "text";
+    const anchor = coordsToAnchor(x, y, allowMag);
     if (!anchor) return;
 
-    if (activeTool === "hline") {
+    // 1-click tools
+    if (activeTool === "hline" || activeTool === "vline") {
       const created: ChartDrawing = {
         id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        type: "hline",
+        type: activeTool,
         p1: anchor,
       };
       updateDrawings([...drawings, created]);
@@ -708,15 +860,42 @@ export function TradingChartCanvas({
       return;
     }
 
-    if (!draftAnchor) {
-      setDraftAnchor(anchor);
-    } else {
+    if (activeTool === "text") {
+      setPendingTextInput({ anchor, x, y, value: "" });
+      return;
+    }
+
+    if (activeTool === "brush") {
+      setBrushPoints([anchor]);
+      return;
+    }
+
+    // Channel 3rd point completion
+    if (activeTool === "channel" && draftChannelStep2) {
       const created: ChartDrawing = {
         id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        type: activeTool,
-        p1: draftAnchor,
-        p2: anchor,
+        type: "channel",
+        p1: draftChannelStep2.p1,
+        p2: draftChannelStep2.p2,
+        p3: anchor,
       };
+      updateDrawings([...drawings, created]);
+      setDraftChannelStep2(null);
+      setDraftAnchor(null);
+      setPointerPreview(null);
+      setSelectedDrawingId(created.id);
+      setActiveTool("cursor");
+      return;
+    }
+
+    // 2-click placement start / finish
+    if (!draftAnchor) {
+      setDraftAnchor(anchor);
+    } else if (activeTool === "channel") {
+      setDraftChannelStep2({ p1: draftAnchor, p2: anchor });
+      setDraftAnchor(null);
+    } else {
+      const created = buildTwoPointDrawing(activeTool, draftAnchor, anchor);
       updateDrawings([...drawings, created]);
       setDraftAnchor(null);
       setPointerPreview(null);
@@ -725,10 +904,109 @@ export function TradingChartCanvas({
     }
   };
 
-  const handleOverlayPointerUp = () => {
+  const handleOverlayPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
     if (draggingHandle) {
       setDraggingHandle(null);
+      return;
     }
+
+    if (activeTool === "brush" && brushPoints) {
+      if (brushPoints.length >= 2) {
+        const created: ChartDrawing = {
+          id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          type: "brush",
+          p1: brushPoints[0],
+          points: brushPoints,
+          color: "#F4F4F5",
+        };
+        updateDrawings([...drawings, created]);
+        setSelectedDrawingId(created.id);
+      }
+      setBrushPoints(null);
+      setActiveTool("cursor");
+      return;
+    }
+
+    // Support TradingView drag-to-draw: if user dragged >= 10px from initial pointerDown, finalize immediately
+    if (
+      activeTool !== "cursor" &&
+      activeTool !== "hline" &&
+      activeTool !== "vline" &&
+      activeTool !== "text" &&
+      activeTool !== "brush" &&
+      draftAnchor &&
+      pointerDownPtRef.current
+    ) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const dist = Math.hypot(
+        x - pointerDownPtRef.current.x,
+        y - pointerDownPtRef.current.y
+      );
+      if (dist >= 10) {
+        const anchor = coordsToAnchor(x, y, magnetSnap);
+        if (anchor) {
+          if (activeTool === "channel") {
+            setDraftChannelStep2({ p1: draftAnchor, p2: anchor });
+            setDraftAnchor(null);
+          } else {
+            const created = buildTwoPointDrawing(activeTool, draftAnchor, anchor);
+            updateDrawings([...drawings, created]);
+            setDraftAnchor(null);
+            setPointerPreview(null);
+            setSelectedDrawingId(created.id);
+            setActiveTool("cursor");
+          }
+        }
+      }
+    }
+    pointerDownPtRef.current = null;
+  };
+
+  const startBodyDrag = (
+    e: React.PointerEvent,
+    drawing: ChartDrawing
+  ) => {
+    if (activeTool !== "cursor") return;
+    e.stopPropagation();
+    const svg = (e.currentTarget as SVGElement).ownerSVGElement;
+    if (!svg) return;
+    const rect = svg.getBoundingClientRect();
+    const startAnchor = coordsToAnchor(
+      e.clientX - rect.left,
+      e.clientY - rect.top,
+      false
+    );
+    setSelectedDrawingId(drawing.id);
+    if (startAnchor) {
+      setDraggingHandle({
+        drawingId: drawing.id,
+        part: "body",
+        startAnchor,
+        origDrawing: drawing,
+      });
+    }
+  };
+
+  const handleSubmitTextAnnotation = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!pendingTextInput) return;
+    const label = pendingTextInput.value.trim();
+    if (label) {
+      const created: ChartDrawing = {
+        id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        type: "text",
+        p1: pendingTextInput.anchor,
+        text: label.slice(0, 80),
+        color: "#F4F4F5",
+      };
+      updateDrawings([...drawings, created]);
+      setSelectedDrawingId(created.id);
+    }
+    setPendingTextInput(null);
+    setActiveTool("cursor");
+    setPointerPreview(null);
   };
 
   const latestCandle = candles[candles.length - 1] ?? null;
@@ -747,15 +1025,24 @@ export function TradingChartCanvas({
   const tools: Array<{
     id: DrawingToolType;
     label: string;
-    icon: typeof Crosshair;
+    icon: typeof MousePointer;
   }> = [
     { id: "cursor", label: "Pan & Select", icon: MousePointer },
     { id: "trendline", label: "Trendline", icon: Minus },
+    { id: "ray", label: "Trend Ray", icon: TrendingUp },
     { id: "hline", label: "Horizontal S/R", icon: Activity },
+    { id: "vline", label: "Vertical Line", icon: SeparatorVertical },
+    { id: "channel", label: "Parallel Channel", icon: Columns },
     { id: "fib", label: "Fib Retracement", icon: GitBranch },
     { id: "zone", label: "Price Zone", icon: Square },
-    { id: "measure", label: "Measure %", icon: Ruler },
+    { id: "long_pos", label: "Long R:R Setup", icon: ArrowUpRight },
+    { id: "short_pos", label: "Short R:R Setup", icon: ArrowDownRight },
+    { id: "measure", label: "Measure % & Bars", icon: Ruler },
+    { id: "brush", label: "Freehand Brush", icon: Pencil },
+    { id: "text", label: "Text Callout", icon: TypeIcon },
   ];
+
+  const selectedDrawing = drawings.find((d) => d.id === selectedDrawingId) ?? null;
 
   const renderDrawingSvg = (
     d: ChartDrawing,
@@ -763,13 +1050,47 @@ export function TradingChartCanvas({
   ): React.ReactNode => {
     const x1 = timeToX(d.p1.ts);
     const y1 = priceToY(d.p1.price);
-    if (x1 === null || y1 === null) return null;
-
-    const x2 = d.p2 ? timeToX(d.p2.ts) : x1;
-    const y2 = d.p2 ? priceToY(d.p2.price) : y1;
     const isSelected = selectedDrawingId === d.id;
-    const strokeAccent = isSelected ? "#FFFFFF" : "#E4E4E7";
+    const baseColor = d.color || "#E4E4E7";
+    const strokeAccent = isSelected ? "#FFFFFF" : baseColor;
     const plotRight = Math.max(200, canvasSize.width - 56);
+    const plotBottom = Math.max(180, canvasSize.height - 26);
+
+    if (d.type === "brush" && d.points && d.points.length >= 2) {
+      const coords = d.points
+        .map((pt) => {
+          const px = timeToX(pt.ts);
+          const py = priceToY(pt.price);
+          return px !== null && py !== null ? `${px.toFixed(1)},${py.toFixed(1)}` : null;
+        })
+        .filter(Boolean);
+      if (coords.length < 2) return null;
+      return (
+        <g
+          key={d.id}
+          opacity={isDraft ? 0.8 : 1}
+          className={isDraft ? "pointer-events-none" : "pointer-events-auto cursor-move"}
+          onPointerDown={(e) => startBodyDrag(e, d)}
+        >
+          <polyline
+            points={coords.join(" ")}
+            fill="none"
+            stroke="transparent"
+            strokeWidth={14}
+          />
+          <polyline
+            points={coords.join(" ")}
+            fill="none"
+            stroke={strokeAccent}
+            strokeWidth={isSelected ? 2.6 : 2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </g>
+      );
+    }
+
+    if (x1 === null || y1 === null) return null;
 
     if (d.type === "hline") {
       return (
@@ -783,28 +1104,20 @@ export function TradingChartCanvas({
             setDraggingHandle({ drawingId: d.id, part: "hline" });
           }}
         >
-          {/* Fat invisible hit target */}
+          <line x1={0} y1={y1} x2={plotRight} y2={y1} stroke="transparent" strokeWidth={12} />
           <line
             x1={0}
             y1={y1}
             x2={plotRight}
             y2={y1}
-            stroke="transparent"
-            strokeWidth={12}
-          />
-          <line
-            x1={0}
-            y1={y1}
-            x2={plotRight}
-            y2={y1}
-            stroke={isSelected ? "#FFFFFF" : "#D4D4D8"}
-            strokeWidth={isSelected ? 1.8 : 1.3}
+            stroke={strokeAccent}
+            strokeWidth={isSelected ? 2 : 1.4}
             strokeDasharray="6 4"
           />
           <rect
             x={8}
             y={y1 - 10}
-            width={78}
+            width={82}
             height={18}
             rx={4}
             fill={isSelected ? "#F4F4F5" : "#18181B"}
@@ -813,7 +1126,7 @@ export function TradingChartCanvas({
           <text
             x={14}
             y={y1 + 2.5}
-            fill={isSelected ? "#000000" : "#F4F4F5"}
+            fill={isSelected ? "#000000" : baseColor}
             fontSize="10"
             fontWeight="600"
           >
@@ -823,9 +1136,98 @@ export function TradingChartCanvas({
       );
     }
 
+    if (d.type === "vline") {
+      return (
+        <g
+          key={d.id}
+          className="pointer-events-auto cursor-ew-resize"
+          onPointerDown={(e) => {
+            if (activeTool !== "cursor") return;
+            e.stopPropagation();
+            setSelectedDrawingId(d.id);
+            setDraggingHandle({ drawingId: d.id, part: "vline" });
+          }}
+        >
+          <line x1={x1} y1={0} x2={x1} y2={plotBottom} stroke="transparent" strokeWidth={12} />
+          <line
+            x1={x1}
+            y1={0}
+            x2={x1}
+            y2={plotBottom}
+            stroke={strokeAccent}
+            strokeWidth={isSelected ? 1.8 : 1.3}
+            strokeDasharray="5 4"
+          />
+          <rect
+            x={Math.max(4, x1 - 32)}
+            y={8}
+            width={64}
+            height={18}
+            rx={4}
+            fill={isSelected ? "#F4F4F5" : "#18181B"}
+            stroke="rgba(255,255,255,0.22)"
+          />
+          <text
+            x={Math.max(36, x1)}
+            y={20}
+            textAnchor="middle"
+            fill={isSelected ? "#000000" : baseColor}
+            fontSize="9.5"
+            fontWeight="600"
+          >
+            {new Date(d.p1.ts).toLocaleDateString([], { month: "short", day: "numeric" })}
+          </text>
+        </g>
+      );
+    }
+
+    if (d.type === "text") {
+      const label = d.text || "Note";
+      const boxW = Math.max(58, Math.min(220, label.length * 6.5 + 18));
+      return (
+        <g
+          key={d.id}
+          className="pointer-events-auto cursor-move"
+          onPointerDown={(e) => startBodyDrag(e, d)}
+        >
+          <circle cx={x1} cy={y1} r={3.5} fill={strokeAccent} />
+          <rect
+            x={x1 + 6}
+            y={y1 - 12}
+            width={boxW}
+            height={22}
+            rx={5}
+            fill="#0B0B0E"
+            stroke={isSelected ? "#FFFFFF" : baseColor}
+            strokeWidth={isSelected ? 1.5 : 1}
+          />
+          <text
+            x={x1 + 14}
+            y={y1 + 2}
+            fill={baseColor}
+            fontSize="10.5"
+            fontWeight="600"
+          >
+            {label}
+          </text>
+        </g>
+      );
+    }
+
+    const x2 = d.p2 ? timeToX(d.p2.ts) : x1;
+    const y2 = d.p2 ? priceToY(d.p2.price) : y1;
     if (x2 === null || y2 === null) return null;
 
-    if (d.type === "trendline") {
+    if (d.type === "trendline" || d.type === "ray") {
+      let endX = x2;
+      let endY = y2;
+      if (d.type === "ray" && Math.abs(x2 - x1) > 1) {
+        const slope = (y2 - y1) / (x2 - x1);
+        const dir = x2 >= x1 ? 1 : -1;
+        endX = dir > 0 ? plotRight : 0;
+        endY = y1 + slope * (endX - x1);
+      }
+
       return (
         <g
           key={d.id}
@@ -835,22 +1237,18 @@ export function TradingChartCanvas({
           <line
             x1={x1}
             y1={y1}
-            x2={x2}
-            y2={y2}
+            x2={endX}
+            y2={endY}
             stroke="transparent"
             strokeWidth={14}
-            className="cursor-pointer"
-            onPointerDown={(e) => {
-              if (activeTool !== "cursor") return;
-              e.stopPropagation();
-              setSelectedDrawingId(d.id);
-            }}
+            className="cursor-move"
+            onPointerDown={(e) => startBodyDrag(e, d)}
           />
           <line
             x1={x1}
             y1={y1}
-            x2={x2}
-            y2={y2}
+            x2={endX}
+            y2={endY}
             stroke={strokeAccent}
             strokeWidth={isSelected ? 2.4 : 1.8}
           />
@@ -892,6 +1290,248 @@ export function TradingChartCanvas({
       );
     }
 
+    if (d.type === "channel") {
+      const y3 = d.p3 ? priceToY(d.p3.price) : y1 - 40;
+      if (y3 === null) return null;
+      const dy = y3 - y1;
+      const midTop = (y1 + y2) / 2;
+      const midBot = midTop + dy;
+      return (
+        <g
+          key={d.id}
+          opacity={isDraft ? 0.78 : 1}
+          className={isDraft ? "pointer-events-none" : "pointer-events-auto"}
+        >
+          <polygon
+            points={`${x1},${y1} ${x2},${y2} ${x2},${y2 + dy} ${x1},${y1 + dy}`}
+            fill="rgba(244,244,245,0.06)"
+            className="cursor-move"
+            onPointerDown={(e) => startBodyDrag(e, d)}
+          />
+          <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={strokeAccent} strokeWidth={1.6} />
+          <line
+            x1={x1}
+            y1={y1 + dy}
+            x2={x2}
+            y2={y2 + dy}
+            stroke={strokeAccent}
+            strokeWidth={1.6}
+          />
+          <line
+            x1={x1}
+            y1={(y1 + y1 + dy) / 2}
+            x2={x2}
+            y2={(y2 + y2 + dy) / 2}
+            stroke={strokeAccent}
+            strokeWidth={1}
+            strokeDasharray="4 4"
+            opacity={0.55}
+          />
+          {!isDraft && (
+            <>
+              <circle
+                cx={x1}
+                cy={y1}
+                r={4.5}
+                fill="#000"
+                stroke={strokeAccent}
+                strokeWidth={2}
+                className="cursor-grab"
+                onPointerDown={(e) => {
+                  if (activeTool !== "cursor") return;
+                  e.stopPropagation();
+                  setSelectedDrawingId(d.id);
+                  setDraggingHandle({ drawingId: d.id, part: "p1" });
+                }}
+              />
+              <circle
+                cx={x2}
+                cy={y2}
+                r={4.5}
+                fill="#000"
+                stroke={strokeAccent}
+                strokeWidth={2}
+                className="cursor-grab"
+                onPointerDown={(e) => {
+                  if (activeTool !== "cursor") return;
+                  e.stopPropagation();
+                  setSelectedDrawingId(d.id);
+                  setDraggingHandle({ drawingId: d.id, part: "p2" });
+                }}
+              />
+              <circle
+                cx={x1}
+                cy={y3}
+                r={4.5}
+                fill="#000"
+                stroke="#38BDF8"
+                strokeWidth={2}
+                className="cursor-ns-resize"
+                onPointerDown={(e) => {
+                  if (activeTool !== "cursor") return;
+                  e.stopPropagation();
+                  setSelectedDrawingId(d.id);
+                  setDraggingHandle({ drawingId: d.id, part: "p3" });
+                }}
+              />
+              <text x={(x1 + x2) / 2} y={(midTop + midBot) / 2} fontSize="0" />
+            </>
+          )}
+        </g>
+      );
+    }
+
+    if (d.type === "long_pos" || d.type === "short_pos") {
+      const isLong = d.type === "long_pos";
+      const stopAnchor = d.p3 ?? {
+        ts: d.p2?.ts ?? d.p1.ts,
+        price: isLong ? d.p1.price * 0.97 : d.p1.price * 1.03,
+      };
+      const y3 = priceToY(stopAnchor.price);
+      if (y3 === null) return null;
+
+      const leftX = Math.min(x1, x2);
+      const boxW = Math.max(80, Math.abs(x2 - x1));
+      const rightX = leftX + boxW;
+
+      const rewardH = Math.abs(y2 - y1);
+      const riskH = Math.abs(y3 - y1);
+      const rewardPct =
+        d.p1.price > 0 ? Math.abs(((d.p2?.price ?? d.p1.price) - d.p1.price) / d.p1.price) * 100 : 0;
+      const riskPct =
+        d.p1.price > 0 ? Math.abs((stopAnchor.price - d.p1.price) / d.p1.price) * 100 : 0;
+      const rr = riskPct > 0 ? rewardPct / riskPct : 0;
+
+      return (
+        <g
+          key={d.id}
+          opacity={isDraft ? 0.85 : 1}
+          className={isDraft ? "pointer-events-none" : "pointer-events-auto"}
+        >
+          {/* Profit Zone */}
+          <rect
+            x={leftX}
+            y={Math.min(y1, y2)}
+            width={boxW}
+            height={Math.max(4, rewardH)}
+            fill="rgba(52, 211, 153, 0.16)"
+            stroke="rgba(52, 211, 153, 0.7)"
+            strokeWidth={1}
+            className="cursor-move"
+            onPointerDown={(e) => startBodyDrag(e, d)}
+          />
+          {/* Stop Zone */}
+          <rect
+            x={leftX}
+            y={Math.min(y1, y3)}
+            width={boxW}
+            height={Math.max(4, riskH)}
+            fill="rgba(248, 113, 113, 0.16)"
+            stroke="rgba(248, 113, 113, 0.7)"
+            strokeWidth={1}
+            className="cursor-move"
+            onPointerDown={(e) => startBodyDrag(e, d)}
+          />
+          {/* Entry Baseline */}
+          <line
+            x1={leftX}
+            y1={y1}
+            x2={rightX}
+            y2={y1}
+            stroke="#F4F4F5"
+            strokeWidth={1.6}
+          />
+          {/* Center R:R Pill */}
+          <rect
+            x={leftX + 6}
+            y={y1 - 10}
+            width={106}
+            height={20}
+            rx={4}
+            fill="#0B0B0E"
+            stroke={isSelected ? "#FFFFFF" : "rgba(255,255,255,0.22)"}
+          />
+          <text
+            x={leftX + 12}
+            y={y1 + 3}
+            fill="#F4F4F5"
+            fontSize="10"
+            fontWeight="600"
+          >
+            {isLong ? "LONG" : "SHORT"} · {rr.toFixed(2)}R
+          </text>
+          <text
+            x={leftX + 6}
+            y={isLong ? y2 + 12 : y2 - 4}
+            fill="#34D399"
+            fontSize="9.5"
+            fontWeight="600"
+          >
+            TP +{rewardPct.toFixed(2)}% ({formatAxisPrice(d.p2?.price ?? d.p1.price)})
+          </text>
+          <text
+            x={leftX + 6}
+            y={isLong ? y3 - 4 : y3 + 12}
+            fill="#F87171"
+            fontSize="9.5"
+            fontWeight="600"
+          >
+            SL -{riskPct.toFixed(2)}% ({formatAxisPrice(stopAnchor.price)})
+          </text>
+
+          {!isDraft && (
+            <>
+              <circle
+                cx={leftX}
+                cy={y1}
+                r={5}
+                fill="#000"
+                stroke="#F4F4F5"
+                strokeWidth={2}
+                className="cursor-grab"
+                onPointerDown={(e) => {
+                  if (activeTool !== "cursor") return;
+                  e.stopPropagation();
+                  setSelectedDrawingId(d.id);
+                  setDraggingHandle({ drawingId: d.id, part: "p1" });
+                }}
+              />
+              <circle
+                cx={rightX}
+                cy={y2}
+                r={5}
+                fill="#000"
+                stroke="#34D399"
+                strokeWidth={2}
+                className="cursor-grab"
+                onPointerDown={(e) => {
+                  if (activeTool !== "cursor") return;
+                  e.stopPropagation();
+                  setSelectedDrawingId(d.id);
+                  setDraggingHandle({ drawingId: d.id, part: "p2" });
+                }}
+              />
+              <circle
+                cx={rightX}
+                cy={y3}
+                r={5}
+                fill="#000"
+                stroke="#F87171"
+                strokeWidth={2}
+                className="cursor-ns-resize"
+                onPointerDown={(e) => {
+                  if (activeTool !== "cursor") return;
+                  e.stopPropagation();
+                  setSelectedDrawingId(d.id);
+                  setDraggingHandle({ drawingId: d.id, part: "p3" });
+                }}
+              />
+            </>
+          )}
+        </g>
+      );
+    }
+
     if (d.type === "zone") {
       const rx = Math.min(x1, x2);
       const ry = Math.min(y1, y2);
@@ -912,32 +1552,22 @@ export function TradingChartCanvas({
             y={ry}
             width={rw}
             height={rh}
-            fill={
-              isSelected
-                ? "rgba(244,244,245,0.14)"
-                : "rgba(244,244,245,0.07)"
-            }
-            stroke={
-              isSelected ? "rgba(255,255,255,0.9)" : "rgba(244,244,245,0.45)"
-            }
+            fill={isSelected ? "rgba(244,244,245,0.14)" : "rgba(244,244,245,0.07)"}
+            stroke={isSelected ? "#FFFFFF" : baseColor}
+            strokeOpacity={isSelected ? 0.9 : 0.55}
             strokeWidth={isSelected ? 1.6 : 1.1}
-            className="cursor-pointer"
-            onPointerDown={(e) => {
-              if (activeTool !== "cursor") return;
-              e.stopPropagation();
-              setSelectedDrawingId(d.id);
-            }}
+            className="cursor-move"
+            onPointerDown={(e) => startBodyDrag(e, d)}
           />
           <text
             x={rx + 6}
             y={ry + 14}
-            fill="#F4F4F5"
+            fill={baseColor}
             fontSize="10"
             fontWeight="600"
             className="pointer-events-none"
           >
-            Zone {pct.toFixed(1)}% ({formatAxisPrice(lowP)}–
-            {formatAxisPrice(highP)})
+            Zone {pct.toFixed(1)}% ({formatAxisPrice(lowP)}–{formatAxisPrice(highP)})
           </text>
           {!isDraft && (
             <>
@@ -986,6 +1616,7 @@ export function TradingChartCanvas({
       const color = positive ? "#34D399" : "#F87171";
       const midX = (x1 + x2) / 2;
       const midY = (y1 + y2) / 2;
+      const span = formatDurationSpan((d.p2?.ts ?? d.p1.ts) - d.p1.ts);
 
       return (
         <g
@@ -998,32 +1629,18 @@ export function TradingChartCanvas({
             y={Math.min(y1, y2)}
             width={Math.max(4, Math.abs(x2 - x1))}
             height={Math.max(4, Math.abs(y2 - y1))}
-            fill={
-              positive
-                ? "rgba(52, 211, 153, 0.08)"
-                : "rgba(248, 113, 113, 0.08)"
-            }
+            fill={positive ? "rgba(52, 211, 153, 0.08)" : "rgba(248, 113, 113, 0.08)"}
             stroke={color}
             strokeWidth={isSelected ? 1.5 : 1}
             strokeDasharray="4 3"
-            onPointerDown={(e) => {
-              if (activeTool !== "cursor") return;
-              e.stopPropagation();
-              setSelectedDrawingId(d.id);
-            }}
+            className="cursor-move"
+            onPointerDown={(e) => startBodyDrag(e, d)}
           />
-          <line
-            x1={x1}
-            y1={y1}
-            x2={x2}
-            y2={y2}
-            stroke={color}
-            strokeWidth={1.8}
-          />
+          <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={color} strokeWidth={1.8} />
           <rect
-            x={midX - 58}
+            x={midX - 72}
             y={midY - 13}
-            width={116}
+            width={144}
             height={22}
             rx={5}
             fill="#0B0B0E"
@@ -1039,7 +1656,7 @@ export function TradingChartCanvas({
           >
             {positive ? "+" : ""}
             {pct.toFixed(2)}% ({positive ? "+" : "-"}
-            {formatAxisPrice(Math.abs(diff))})
+            {formatAxisPrice(Math.abs(diff))}) · {span}
           </text>
           {!isDraft && (
             <>
@@ -1109,23 +1726,15 @@ export function TradingChartCanvas({
             return (
               <g
                 key={lvl.label}
-                className="cursor-pointer"
-                onPointerDown={(e) => {
-                  if (activeTool !== "cursor") return;
-                  e.stopPropagation();
-                  setSelectedDrawingId(d.id);
-                }}
+                className="cursor-move"
+                onPointerDown={(e) => startBodyDrag(e, d)}
               >
                 <line
                   x1={minX}
                   y1={ly}
                   x2={maxX}
                   y2={ly}
-                  stroke={
-                    isGold
-                      ? "rgba(251,191,36,0.85)"
-                      : "rgba(244,244,245,0.4)"
-                  }
+                  stroke={isGold ? "rgba(251,191,36,0.85)" : "rgba(244,244,245,0.4)"}
                   strokeWidth={isGold ? 1.5 : 1}
                   strokeDasharray="4 3"
                 />
@@ -1186,7 +1795,6 @@ export function TradingChartCanvas({
     <div className="flex flex-col h-full bg-[#070709] border border-white/[0.08] rounded-2xl overflow-hidden">
       {/* Top Terminal Telemetry & Controls Bar */}
       <div className="px-3 py-2 border-b border-white/[0.07] bg-[#0B0B0E] flex flex-wrap items-center justify-between gap-2">
-        {/* Symbol + OHLC Readout */}
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
           <div className="flex items-baseline gap-1.5">
             <span className="text-sm font-semibold text-white">{symbol}</span>
@@ -1224,7 +1832,6 @@ export function TradingChartCanvas({
           )}
         </div>
 
-        {/* Chart Style + Indicators + Timeframes + Reset */}
         <div className="flex items-center gap-1.5 shrink-0">
           <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-black border border-white/[0.08]">
             <button
@@ -1321,9 +1928,9 @@ export function TradingChartCanvas({
           compact ? "min-h-[225px]" : "min-h-[340px]"
         }`}
       >
-        {/* Drawing Rail (Shown in Full Chart Mode) */}
+        {/* Full Drawing Rail */}
         {!compact && (
-          <div className="flex sm:flex-col items-center justify-between sm:justify-start gap-1 p-1.5 border-b sm:border-b-0 sm:border-r border-white/[0.07] bg-[#0B0B0E] overflow-x-auto sm:overflow-visible shrink-0">
+          <div className="flex sm:flex-col items-center justify-between sm:justify-start gap-1 p-1.5 border-b sm:border-b-0 sm:border-r border-white/[0.07] bg-[#0B0B0E] overflow-x-auto sm:overflow-y-auto shrink-0 max-h-full">
             <div className="flex sm:flex-col items-center gap-1">
               {tools.map((tool) => {
                 const Icon = tool.icon;
@@ -1337,35 +1944,41 @@ export function TradingChartCanvas({
                     onClick={() => {
                       setActiveTool(tool.id);
                       setDraftAnchor(null);
+                      setDraftChannelStep2(null);
+                      setBrushPoints(null);
+                      setPendingTextInput(null);
                       setPointerPreview(null);
                     }}
-                    className={`h-8 w-8 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
+                    className={`h-7 w-7 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
                       active
                         ? "bg-[#F4F4F5] text-black"
                         : "text-[#8E8E98] hover:text-white hover:bg-white/[0.06]"
                     }`}
                   >
-                    <Icon className="w-4 h-4" />
+                    <Icon className="w-3.5 h-3.5" />
                   </button>
                 );
               })}
             </div>
 
-            <div className="flex sm:flex-col items-center gap-1 sm:mt-auto sm:pt-2 sm:border-t sm:border-white/[0.07]">
+            <div className="flex sm:flex-col items-center gap-1 sm:mt-auto sm:pt-1.5 sm:border-t sm:border-white/[0.07]">
               <button
                 type="button"
                 title="Undo last drawing"
                 aria-label="Undo last drawing"
-                disabled={drawings.length === 0 && !draftAnchor}
+                disabled={
+                  drawings.length === 0 && !draftAnchor && !draftChannelStep2
+                }
                 onClick={() => {
-                  if (draftAnchor) {
+                  if (draftAnchor || draftChannelStep2) {
                     setDraftAnchor(null);
+                    setDraftChannelStep2(null);
                   } else {
                     updateDrawings(drawings.slice(0, -1));
                     setSelectedDrawingId(null);
                   }
                 }}
-                className="h-8 w-8 rounded-lg flex items-center justify-center text-[#8E8E98] hover:text-white hover:bg-white/[0.06] disabled:opacity-30"
+                className="h-7 w-7 rounded-lg flex items-center justify-center text-[#8E8E98] hover:text-white hover:bg-white/[0.06] disabled:opacity-30"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
@@ -1386,10 +1999,11 @@ export function TradingChartCanvas({
                     setSelectedDrawingId(null);
                   } else {
                     setDraftAnchor(null);
+                    setDraftChannelStep2(null);
                     updateDrawings([]);
                   }
                 }}
-                className={`h-8 w-8 rounded-lg flex items-center justify-center hover:bg-white/[0.06] disabled:opacity-30 ${
+                className={`h-7 w-7 rounded-lg flex items-center justify-center hover:bg-white/[0.06] disabled:opacity-30 ${
                   selectedDrawingId
                     ? "text-red-400"
                     : "text-[#8E8E98] hover:text-red-400"
@@ -1401,7 +2015,7 @@ export function TradingChartCanvas({
           </div>
         )}
 
-        {/* Lightweight-Charts Host + Synced SVG Drawing Overlay */}
+        {/* Lightweight-Charts Host + Synced SVG Overlay */}
         <div
           className={`flex-1 min-w-0 relative bg-black ${
             compact ? "h-[240px]" : "min-h-[360px]"
@@ -1414,12 +2028,12 @@ export function TradingChartCanvas({
             }`}
           />
 
-          {/* Synced Drawing Overlay */}
+          {/* SVG Drawing Layer */}
           {!compact && candles.length >= 2 && (
             <svg
               width={canvasSize.width}
               height={canvasSize.height}
-              className={`absolute inset-0 z-10 overflow-visible ${
+              className={`absolute inset-0 z-10 overflow-hidden ${
                 activeTool !== "cursor" || draggingHandle
                   ? "pointer-events-auto cursor-crosshair"
                   : "pointer-events-none"
@@ -1437,43 +2051,140 @@ export function TradingChartCanvas({
                 pointerPreview &&
                 activeTool !== "cursor" &&
                 activeTool !== "hline" &&
+                activeTool !== "vline" &&
+                activeTool !== "text" &&
+                activeTool !== "brush" &&
+                renderDrawingSvg(
+                  buildTwoPointDrawing(
+                    activeTool,
+                    draftAnchor,
+                    pointerPreview.anchor
+                  ),
+                  true
+                )}
+
+              {draftChannelStep2 &&
+                pointerPreview &&
+                activeTool === "channel" &&
                 renderDrawingSvg(
                   {
-                    id: "draft_preview",
-                    type: activeTool,
-                    p1: draftAnchor,
-                    p2: pointerPreview.anchor,
+                    id: "draft_channel_preview",
+                    type: "channel",
+                    p1: draftChannelStep2.p1,
+                    p2: draftChannelStep2.p2,
+                    p3: pointerPreview.anchor,
+                  },
+                  true
+                )}
+
+              {brushPoints &&
+                brushPoints.length >= 2 &&
+                renderDrawingSvg(
+                  {
+                    id: "draft_brush_preview",
+                    type: "brush",
+                    p1: brushPoints[0],
+                    points: brushPoints,
                   },
                   true
                 )}
             </svg>
           )}
 
-          {/* Contextual Hint Pill (Only while actively drawing or selecting) */}
+          {/* Inline Text Callout Input Popover */}
+          {!compact && pendingTextInput && (
+            <form
+              onSubmit={handleSubmitTextAnnotation}
+              style={{
+                left: Math.min(
+                  Math.max(12, pendingTextInput.x),
+                  Math.max(12, canvasSize.width - 230)
+                ),
+                top: Math.min(
+                  Math.max(12, pendingTextInput.y),
+                  Math.max(12, canvasSize.height - 60)
+                ),
+              }}
+              className="absolute z-30 flex items-center gap-1.5 bg-[#0B0B0E] border border-white/25 rounded-xl p-1.5 shadow-xl"
+            >
+              <input
+                autoFocus
+                type="text"
+                value={pendingTextInput.value}
+                onChange={(e) =>
+                  setPendingTextInput({
+                    ...pendingTextInput,
+                    value: e.target.value,
+                  })
+                }
+                placeholder="Chart note..."
+                className="w-36 bg-black border border-white/[0.1] rounded-lg px-2 py-1 text-xs text-white focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="px-2 py-1 rounded-lg bg-[#F4F4F5] text-black text-[11px] font-semibold"
+              >
+                Add
+              </button>
+            </form>
+          )}
+
+          {/* Active Tool Hint */}
           {!compact && activeTool !== "cursor" && (
             <div className="absolute top-2.5 left-3 z-20 pointer-events-none text-[11px] text-[#E4E4E7] bg-[#0B0B0E]/90 border border-white/[0.14] px-2.5 py-1 rounded-lg">
-              {activeTool === "hline"
-                ? "Click chart to place S/R price line (Esc to cancel)"
-                : draftAnchor
-                  ? "Click 2nd anchor point (Esc to cancel)"
-                  : `Click 1st point · ${tools.find((t) => t.id === activeTool)?.label}`}
+              {activeTool === "hline" || activeTool === "vline"
+                ? "Click chart to place line (Esc to cancel)"
+                : activeTool === "text"
+                  ? "Click chart to add note (Esc to cancel)"
+                  : activeTool === "brush"
+                    ? "Hold and drag to sketch (Esc to cancel)"
+                    : activeTool === "channel" && draftChannelStep2
+                      ? "Click 3rd point to set channel width"
+                      : draftAnchor
+                        ? "Release or click 2nd anchor point (Esc to cancel)"
+                        : `Click & drag or click 2 points · ${tools.find((t) => t.id === activeTool)?.label}`}
             </div>
           )}
 
-          {!compact && activeTool === "cursor" && selectedDrawingId && (
+          {/* Selected Drawing Properties & Color Swatches */}
+          {!compact && activeTool === "cursor" && selectedDrawing && (
             <div className="absolute top-2.5 left-3 z-20 flex items-center gap-2 bg-[#0B0B0E]/95 border border-white/[0.15] px-2.5 py-1 rounded-lg text-[11px]">
-              <span className="text-[#D4D4D8]">
-                Drag points to adjust
+              <span className="text-[#D4D4D8] hidden sm:inline">
+                Drag handles or body
               </span>
+              <div className="flex items-center gap-1">
+                {DRAWING_COLORS.map((c) => (
+                  <button
+                    key={c.hex}
+                    type="button"
+                    title={c.label}
+                    onClick={() =>
+                      updateDrawings(
+                        drawings.map((d) =>
+                          d.id === selectedDrawing.id
+                            ? { ...d, color: c.hex }
+                            : d
+                        )
+                      )
+                    }
+                    className={`w-3.5 h-3.5 rounded-full border ${
+                      (selectedDrawing.color || "#E4E4E7") === c.hex
+                        ? "border-white scale-110"
+                        : "border-white/25"
+                    }`}
+                    style={{ backgroundColor: c.hex }}
+                  />
+                ))}
+              </div>
               <button
                 type="button"
                 onClick={() => {
                   updateDrawings(
-                    drawings.filter((d) => d.id !== selectedDrawingId)
+                    drawings.filter((d) => d.id !== selectedDrawing.id)
                   );
                   setSelectedDrawingId(null);
                 }}
-                className="text-red-400 hover:text-red-300 font-medium"
+                className="text-red-400 hover:text-red-300 font-medium pl-1"
               >
                 Delete
               </button>
@@ -1487,9 +2198,16 @@ export function TradingChartCanvas({
             </div>
           )}
 
-          {/* Loading / Error Overlay */}
-          {(loading || error || candles.length < 2) && (
-            <div className="absolute inset-0 z-30 bg-black/80 backdrop-blur-[2px] flex items-center justify-center p-4 text-center">
+          {/* Non-blocking subtle refresh/error badge when candles are already visible */}
+          {candles.length >= 2 && (loading || error) && (
+            <div className="absolute top-2.5 right-16 z-20 pointer-events-none text-[10px] px-2 py-0.5 rounded-md bg-[#0B0B0E]/90 border border-white/[0.12] text-[#A1A1AA]">
+              {loading ? "Updating candles..." : error}
+            </div>
+          )}
+
+          {/* Full Overlay ONLY when no candles exist yet */}
+          {candles.length < 2 && (loading || error || candles.length === 0) && (
+            <div className="absolute inset-0 z-30 bg-black/85 backdrop-blur-[2px] flex items-center justify-center p-4 text-center">
               {loading ? (
                 <div className="space-y-2">
                   <div className="h-1.5 w-28 mx-auto rounded-full bg-white/[0.1] animate-pulse" />
