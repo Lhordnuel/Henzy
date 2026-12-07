@@ -131,6 +131,13 @@ async function runSingleStreamPass(
       throw new Error(errText || `Gemini API request failed (${res.status})`);
     }
 
+    const contentType = res.headers.get("content-type") || "";
+    if (!contentType.includes("text/event-stream")) {
+      throw new Error(
+        "Gemini API endpoint did not return an event stream. Make sure server routes (/functions/api) and GEMINI_API_KEY are deployed."
+      );
+    }
+
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";

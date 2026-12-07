@@ -1,0 +1,1386 @@
+interface CFEnv {
+  GEMINI_API_KEY?: string;
+  GOOGLE_GENERATIVE_AI_API_KEY?: string;
+  API_KEY?: string;
+  VITE_COINGECKO_KEY?: string;
+  COINGECKO_API_KEY?: string;
+  ALPACA_API_KEY?: string;
+  ALPACA_SECRET_KEY?: string;
+  VITE_SOLANA_RPC_URL?: string;
+}
+
+interface CFContext {
+  request: Request;
+  env: CFEnv;
+}
+
+const MODEL_NAME = "gemini-4-hydrogen";
+const FALLBACK_MODEL_NAME = "gemini-3.1-flash-lite";
+const EMERGENCY_FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite";
+const FINAL_FALLBACK_MODEL_NAME = "gemini-3.5-flash";
+const MODEL_CHAIN = [
+  MODEL_NAME,
+  FALLBACK_MODEL_NAME,
+  EMERGENCY_FALLBACK_MODEL_NAME,
+  FINAL_FALLBACK_MODEL_NAME,
+] as const;
+
+const modelCooldownUntil = new Map<string, number>();
+
+function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+function resolveGeminiKey(env: CFEnv): string | undefined {
+  const candidates = [
+    env.GEMINI_API_KEY,
+    env.GOOGLE_GENERATIVE_AI_API_KEY,
+    env.API_KEY,
+  ];
+  for (const val of candidates) {
+    const trimmed = val?.trim();
+    if (trimmed && !trimmed.startsWith("MY_")) return trimmed;
+  }
+  return undefined;
+}
+
+function getOrderedModels(preferLightPrimary?: boolean): string[] {
+  const now = Date.now();
+  const baseOrder = preferLightPrimary
+    ? [
+        FALLBACK_MODEL_NAME,
+        EMERGENCY_FALLBACK_MODEL_NAME,
+        MODEL_NAME,
+        FINAL_FALLBACK_MODEL_NAME,
+      ]
+    : [...MODEL_CHAIN];
+  const healthy = baseOrder.filter((m) => (modelCooldownUntil.get(m) ?? 0) <= now);
+  const cooled = baseOrder.filter((m) => (modelCooldownUntil.get(m) ?? 0) > now);
+  return [...healthy, ...cooled];
+}
+
+function markModelCooldown(model: string, status: number) {
+  if (status === 429 || status === 503 || status === 504) {
+    modelCooldownUntil.set(model, Date.now() + 180_000);
+  }
+}
+
+function formatGeminiStatusError(
+  status: number,
+  rawBody: string
+): { message: string; status: number; transient: boolean } {
+  let clean = rawBody.trim();
+  try {
+    const parsed = JSON.parse(clean) as { error?: { message?: string }; message?: string };
+    clean = parsed?.error?.message || parsed?.message || clean;
+  } catch {
+    // keep raw
+  }
+
+  const transient =
+    status === 503 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 504 ||
+    /UNAVAILABLE|high demand|RESOURCE_EXHAUSTED|overloaded|timed out/i.test(clean);
+
+  if (status === 503 || status === 504 || /high demand|UNAVAILABLE|timed out/i.test(clean)) {
+    return {
+      message:
+        "Henzy's AI model is experiencing temporary high demand right now. Please try again in a moment.",
+      status: status === 504 ? 504 : 503,
+      transient: true,
+    };
+  }
+  if (status === 429 || /RESOURCE_EXHAUSTED|rate limit|quota/i.test(clean)) {
+    return {
+      message:
+        "Rate limit reached on Gemini API. Please wait a few seconds and try again.",
+      status: 429,
+      transient: true,
+    };
+  }
+  return {
+    message: clean || "Failed to reach Gemini API.",
+    status: status || 500,
+    transient,
+  };
+}
+
+function isValidMint(mint: string): boolean {
+  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint);
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function generateGeminiJsonWithFallback(
+  env: CFEnv,
+  buildBody: (model: string) => Record<string, unknown>,
+  preferLightPrimary = false
+): Promise<string> {
+  const apiKey = resolveGeminiKey(env);
+  if (!apiKey) {
+    throw Object.assign(
+      new Error(
+        "GEMINI_API_KEY is not configured on Cloudflare. Add GEMINI_API_KEY in Cloudflare Pages → Settings → Variables and Secrets."
+      ),
+      { status: 500 }
+    );
+  }
+
+  const ordered = getOrderedModels(preferLightPrimary);
+  let lastErr: { message: string; status: number } = {
+    message: "Gemini API unavailable.",
+    status: 503,
+  };
+
+  for (const model of ordered) {
+    try {
+      const res = await fetchWithTimeout(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+            "User-Agent": "aistudio-build",
+          },
+          body: JSON.stringify(buildBody(model)),
+        },
+        12_000
+      );
+
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        const info = formatGeminiStatusError(res.status, text);
+        markModelCooldown(model, info.status);
+        lastErr = info;
+        if (!info.transient) break;
+        continue;
+      }
+
+      const payload = (await res.json()) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+        }>;
+      };
+      const parts = payload?.candidates?.[0]?.content?.parts ?? [];
+      const text = parts
+        .filter((p) => typeof p.text === "string" && !p.thought)
+        .map((p) => p.text)
+        .join("");
+      return text;
+    } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === "AbortError";
+      const status = isAbort ? 504 : 503;
+      markModelCooldown(model, status);
+      lastErr = {
+        status,
+        message: isAbort
+          ? "Gemini request timed out."
+          : err instanceof Error
+            ? err.message
+            : "Gemini request failed.",
+      };
+    }
+  }
+
+  throw Object.assign(new Error(lastErr.message), { status: lastErr.status });
+}
+
+function buildGeminiRestBody(params: {
+  model: string;
+  contents: unknown;
+  systemInstruction?: string;
+  tools?: unknown;
+  responseMimeType?: string;
+  responseSchema?: unknown;
+}): Record<string, unknown> {
+  const generationConfig: Record<string, unknown> = {};
+  if (params.responseMimeType) {
+    generationConfig.responseMimeType = params.responseMimeType;
+  }
+  if (params.responseSchema) {
+    generationConfig.responseSchema = params.responseSchema;
+  }
+  if (params.model === MODEL_NAME) {
+    generationConfig.thinkingConfig = { thinkingLevel: "LOW" };
+  }
+
+  const body: Record<string, unknown> = {
+    contents:
+      typeof params.contents === "string"
+        ? [{ role: "user", parts: [{ text: params.contents }] }]
+        : params.contents,
+  };
+  if (params.systemInstruction) {
+    body.systemInstruction = { parts: [{ text: params.systemInstruction }] };
+  }
+  if (params.tools) {
+    body.tools = params.tools;
+  }
+  if (Object.keys(generationConfig).length > 0) {
+    body.generationConfig = generationConfig;
+  }
+  return body;
+}
+
+async function handleGeminiStream(request: Request, env: CFEnv): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as {
+    contents?: unknown;
+    systemInstruction?: string;
+    tools?: unknown;
+  };
+  if (!Array.isArray(body.contents)) {
+    return jsonResponse({ error: "contents array is required" }, 400);
+  }
+
+  const apiKey = resolveGeminiKey(env);
+  if (!apiKey) {
+    return jsonResponse(
+      {
+        error:
+          "GEMINI_API_KEY is not configured. Add GEMINI_API_KEY in Cloudflare Pages → Settings → Variables and Secrets.",
+      },
+      500
+    );
+  }
+
+  const encoder = new TextEncoder();
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = writable.getWriter();
+
+  const sendEvent = async (event: string, data: unknown) => {
+    await writer.write(
+      encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+    );
+  };
+
+  const run = async () => {
+    try {
+      const ordered = getOrderedModels();
+      let completed = false;
+      let lastErr: { message: string; status: number } = {
+        message: "Gemini stream unavailable.",
+        status: 503,
+      };
+
+      for (const model of ordered) {
+        const modelParts: Record<string, unknown>[] = [];
+        const collectedFunctionCalls: unknown[] = [];
+        let textBuffer = "";
+        let sentAnyOutput = false;
+
+        const flushTextBuffer = () => {
+          if (textBuffer.length > 0) {
+            modelParts.push({ text: textBuffer });
+            textBuffer = "";
+          }
+        };
+
+        try {
+          const upstream = await fetchWithTimeout(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": apiKey,
+                "User-Agent": "aistudio-build",
+              },
+              body: JSON.stringify(
+                buildGeminiRestBody({
+                  model,
+                  contents: body.contents,
+                  systemInstruction: body.systemInstruction,
+                  tools: body.tools,
+                })
+              ),
+            },
+            12_000
+          );
+
+          if (!upstream.ok || !upstream.body) {
+            const errTxt = await upstream.text().catch(() => "");
+            const info = formatGeminiStatusError(upstream.status, errTxt);
+            markModelCooldown(model, info.status);
+            lastErr = info;
+            if (!info.transient) break;
+            continue;
+          }
+
+          const reader = upstream.body.getReader();
+          const decoder = new TextDecoder();
+          let sseBuffer = "";
+
+          const handleChunkJson = async (raw: string) => {
+            const parsed = JSON.parse(raw) as {
+              candidates?: Array<{
+                content?: { parts?: Array<Record<string, unknown>> };
+              }>;
+            };
+            const candidateParts = parsed?.candidates?.[0]?.content?.parts;
+            if (!Array.isArray(candidateParts)) return;
+
+            for (const p of candidateParts) {
+              if (p.functionCall) {
+                flushTextBuffer();
+                modelParts.push(p);
+                collectedFunctionCalls.push(p.functionCall);
+              } else if (p.thoughtSignature && !p.text) {
+                flushTextBuffer();
+                modelParts.push(p);
+              } else if (typeof p.text === "string" && !p.thought) {
+                if (p.text.length > 0) {
+                  sentAnyOutput = true;
+                  textBuffer += p.text;
+                  await sendEvent("chunk", { text: p.text });
+                }
+              } else if (p.thought && p.thoughtSignature) {
+                flushTextBuffer();
+                modelParts.push(p);
+              }
+            }
+          };
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            sseBuffer += decoder
+              .decode(value, { stream: true })
+              .replace(/\r\n/g, "\n");
+            let sepIdx = sseBuffer.indexOf("\n\n");
+            while (sepIdx !== -1) {
+              const block = sseBuffer.slice(0, sepIdx).trim();
+              sseBuffer = sseBuffer.slice(sepIdx + 2);
+              for (const line of block.split("\n")) {
+                if (line.startsWith("data:")) {
+                  const dataStr = line.slice(5).trim();
+                  if (dataStr && dataStr !== "[DONE]") {
+                    try {
+                      await handleChunkJson(dataStr);
+                    } catch {
+                      // ignore malformed partial frame
+                    }
+                  }
+                }
+              }
+              sepIdx = sseBuffer.indexOf("\n\n");
+            }
+          }
+
+          if (sseBuffer.trim().length > 0) {
+            for (const line of sseBuffer.trim().split("\n")) {
+              if (line.startsWith("data:")) {
+                const dataStr = line.slice(5).trim();
+                if (dataStr && dataStr !== "[DONE]") {
+                  try {
+                    await handleChunkJson(dataStr);
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
+            }
+          }
+
+          flushTextBuffer();
+
+          if (collectedFunctionCalls.length > 0) {
+            sentAnyOutput = true;
+            await sendEvent("functionCalls", {
+              functionCalls: collectedFunctionCalls,
+              modelContent: {
+                role: "model",
+                parts: modelParts,
+              },
+            });
+          }
+
+          await sendEvent("done", {});
+          completed = true;
+          break;
+        } catch (err) {
+          if (sentAnyOutput) {
+            lastErr = {
+              status: 500,
+              message: err instanceof Error ? err.message : "Stream interrupted.",
+            };
+            break;
+          }
+          const isAbort = err instanceof DOMException && err.name === "AbortError";
+          const status = isAbort ? 504 : 503;
+          markModelCooldown(model, status);
+          lastErr = {
+            status,
+            message: isAbort
+              ? "Gemini stream timed out."
+              : err instanceof Error
+                ? err.message
+                : "Gemini stream error.",
+          };
+        }
+      }
+
+      if (!completed) {
+        await sendEvent("error", {
+          message: lastErr.message,
+          status: lastErr.status,
+        });
+      }
+    } finally {
+      await writer.close().catch(() => {});
+    }
+  };
+
+  void run();
+
+  return new Response(readable, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+    },
+  });
+}
+
+const cgCache = new Map<string, { data: unknown; fetchedAt: number }>();
+
+async function handleCoinGecko(url: URL, env: CFEnv): Promise<Response> {
+  const endpoint = url.searchParams.get("path") || "";
+  if (!endpoint.startsWith("/") || endpoint.includes("..")) {
+    return jsonResponse({ error: "Invalid CoinGecko endpoint path." }, 400);
+  }
+
+  const now = Date.now();
+  const cached = cgCache.get(endpoint);
+  if (cached && now - cached.fetchedAt < 60_000) {
+    return jsonResponse({ data: cached.data, fetchedAt: cached.fetchedAt, cached: true });
+  }
+
+  try {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "User-Agent": "HenzyApp/1.0",
+    };
+    const key = env.VITE_COINGECKO_KEY || env.COINGECKO_API_KEY;
+    if (key && key.trim() && !key.startsWith("MY_")) {
+      headers["x-cg-demo-api-key"] = key.trim();
+    }
+
+    let cgRes = await fetch(`https://api.coingecko.com/api/v3${endpoint}`, { headers });
+    if (
+      (cgRes.status === 400 || cgRes.status === 401 || cgRes.status === 403) &&
+      headers["x-cg-demo-api-key"]
+    ) {
+      delete headers["x-cg-demo-api-key"];
+      cgRes = await fetch(`https://api.coingecko.com/api/v3${endpoint}`, { headers });
+    }
+
+    if (!cgRes.ok) {
+      if (cached) {
+        return jsonResponse({ data: cached.data, fetchedAt: cached.fetchedAt, cached: true });
+      }
+      return jsonResponse({ error: `CoinGecko API returned HTTP ${cgRes.status}` }, cgRes.status);
+    }
+
+    const data = await cgRes.json();
+    const fetchedAt = Date.now();
+    cgCache.set(endpoint, { data, fetchedAt });
+    return jsonResponse({ data, fetchedAt, cached: false });
+  } catch (err) {
+    if (cached) {
+      return jsonResponse({ data: cached.data, fetchedAt: cached.fetchedAt, cached: true });
+    }
+    return jsonResponse(
+      { error: err instanceof Error ? err.message : "CoinGecko request failed" },
+      502
+    );
+  }
+}
+
+async function handleJupiterQuote(url: URL): Promise<Response> {
+  const inputMint = (url.searchParams.get("inputMint") || "").trim();
+  const outputMint = (url.searchParams.get("outputMint") || "").trim();
+  const amountRaw = (url.searchParams.get("amount") || "").trim();
+  const slippageRaw = (url.searchParams.get("slippageBps") || "100").trim();
+
+  if (!isValidMint(inputMint) || !isValidMint(outputMint)) {
+    return jsonResponse({ error: "Invalid Solana token mint address." }, 400);
+  }
+  if (!/^\d{1,20}$/.test(amountRaw) || BigInt(amountRaw) <= 0n) {
+    return jsonResponse({ error: "Positive atomic amount is required." }, 400);
+  }
+  const slippageBps = Math.max(10, Math.min(2500, Number(slippageRaw) || 100));
+
+  try {
+    const jupUrl = new URL("https://lite-api.jup.ag/swap/v1/quote");
+    jupUrl.searchParams.set("inputMint", inputMint);
+    jupUrl.searchParams.set("outputMint", outputMint);
+    jupUrl.searchParams.set("amount", amountRaw);
+    jupUrl.searchParams.set("slippageBps", String(slippageBps));
+
+    const r = await fetch(jupUrl.toString(), {
+      headers: { Accept: "application/json", "User-Agent": "HenzyApp/1.0" },
+    });
+    if (!r.ok) {
+      const text = await r.text().catch(() => "");
+      return jsonResponse(
+        { error: `Jupiter quote unavailable (${r.status})`, detail: text.slice(0, 200) },
+        r.status
+      );
+    }
+    const data = await r.json();
+    return jsonResponse({ data, quotedAt: new Date().toISOString() });
+  } catch (err) {
+    return jsonResponse(
+      { error: err instanceof Error ? err.message : "Failed to reach Jupiter API" },
+      502
+    );
+  }
+}
+
+async function handleMemeResearch(url: URL): Promise<Response> {
+  const rawQuery = (url.searchParams.get("q") || "").trim();
+  if (!rawQuery || rawQuery.length > 64) {
+    return jsonResponse(
+      { error: "Provide a meme ticker or Solana mint (1-64 chars)." },
+      400
+    );
+  }
+
+  const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+  const CANONICAL_SOLANA_MINTS: Record<string, string> = {
+    BONK: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+    WIF: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+    POPCAT: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr",
+    PENGU: "2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv",
+    JUP: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+    RAY: "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
+    FARTCOIN: "9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump",
+    SOL: "So11111111111111111111111111111111111111112",
+    USDC: USDC_MINT,
+  };
+
+  try {
+    const canonicalMint = CANONICAL_SOLANA_MINTS[rawQuery.toUpperCase()];
+    const lookupMint = isValidMint(rawQuery) ? rawQuery : canonicalMint;
+    const endpoint = lookupMint
+      ? `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(lookupMint)}`
+      : `https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(rawQuery)}`;
+
+    const dexRes = await fetch(endpoint, {
+      headers: { Accept: "application/json", "User-Agent": "HenzyApp/1.0" },
+    });
+    if (!dexRes.ok) {
+      return jsonResponse({ error: `DexScreener returned HTTP ${dexRes.status}` }, dexRes.status);
+    }
+
+    const dexPayload = (await dexRes.json()) as {
+      pairs?: Array<{
+        chainId?: string;
+        baseToken?: { address?: string; name?: string; symbol?: string };
+        priceUsd?: string;
+        liquidity?: { usd?: number };
+        volume?: { h24?: number };
+      }>;
+    };
+
+    const solanaPairs = (dexPayload.pairs ?? []).filter(
+      (p) => p.chainId === "solana" && p.baseToken?.address && Number(p.priceUsd || 0) > 0
+    );
+
+    if (solanaPairs.length === 0) {
+      return jsonResponse({
+        found: false,
+        query: rawQuery,
+        fetchedAt: new Date().toISOString(),
+      });
+    }
+
+    const upperQuery = rawQuery.toUpperCase();
+    solanaPairs.sort((a, b) => {
+      const exactA = !lookupMint && a.baseToken?.symbol?.toUpperCase() === upperQuery ? 250_000 : 0;
+      const exactB = !lookupMint && b.baseToken?.symbol?.toUpperCase() === upperQuery ? 250_000 : 0;
+      const volA = Number(a.volume?.h24 ?? 0);
+      const volB = Number(b.volume?.h24 ?? 0);
+      const scoreA = exactA + Number(a.liquidity?.usd ?? 0) + volA * 0.5 + (volA > 1000 ? 100_000 : 0);
+      const scoreB = exactB + Number(b.liquidity?.usd ?? 0) + volB * 0.5 + (volB > 1000 ? 100_000 : 0);
+      return scoreB - scoreA;
+    });
+
+    const top = solanaPairs[0];
+    const mint = top.baseToken!.address!;
+
+    const fetchImpact = async (usdcUi: number): Promise<number | null> => {
+      if (mint === USDC_MINT) return 0;
+      try {
+        const jUrl = new URL("https://lite-api.jup.ag/swap/v1/quote");
+        jUrl.searchParams.set("inputMint", USDC_MINT);
+        jUrl.searchParams.set("outputMint", mint);
+        jUrl.searchParams.set("amount", String(Math.round(usdcUi * 1_000_000)));
+        jUrl.searchParams.set("slippageBps", "150");
+        const r = await fetch(jUrl.toString(), { headers: { Accept: "application/json" } });
+        if (!r.ok) return null;
+        const q = (await r.json()) as { priceImpactPct?: string | number };
+        const pct = Number(q.priceImpactPct);
+        return Number.isFinite(pct) ? Number((pct * 100).toFixed(3)) : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const [impact500, impact2500] = await Promise.all([
+      fetchImpact(500),
+      fetchImpact(2500),
+    ]);
+
+    return jsonResponse({
+      found: true,
+      query: rawQuery,
+      fetchedAt: new Date().toISOString(),
+      pair: top,
+      jupiterImpact500Pct: impact500,
+      jupiterImpact2500Pct: impact2500,
+    });
+  } catch (err) {
+    return jsonResponse(
+      { error: err instanceof Error ? err.message : "Meme research request failed" },
+      502
+    );
+  }
+}
+
+async function handleSolanaWallet(url: URL, env: CFEnv): Promise<Response> {
+  const address = (url.searchParams.get("address") || "").trim();
+  if (!isValidMint(address)) {
+    return jsonResponse({ error: "Valid Solana address required." }, 400);
+  }
+
+  const SOL_KNOWN_MINTS: Record<string, string> = {
+    EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: "USDC",
+    Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: "USDT",
+    JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: "JUP",
+    DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: "BONK",
+    EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm: "WIF",
+    mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: "mSOL",
+    J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: "jitoSOL",
+    "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R": "RAY",
+    So11111111111111111111111111111111111111112: "WSOL",
+  };
+
+  const rpcUrls = [
+    env.VITE_SOLANA_RPC_URL?.trim(),
+    "https://solana-rpc.publicnode.com",
+    "https://api.mainnet-beta.solana.com",
+  ].filter((u): u is string => Boolean(u && !u.startsWith("MY_")));
+
+  const rpcCall = async (rpcUrl: string, method: string, params: unknown[]) => {
+    const r = await fetch(rpcUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    if (!r.ok) throw new Error(`Solana RPC HTTP ${r.status}`);
+    const json = (await r.json()) as { result?: unknown; error?: { message?: string } };
+    if (json.error) throw new Error(json.error.message || "Solana RPC error");
+    return json.result;
+  };
+
+  let lastErr: unknown = null;
+  for (const rpcUrl of rpcUrls) {
+    try {
+      const [balResult, splResult, spl2022Result] = await Promise.all([
+        rpcCall(rpcUrl, "getBalance", [address, { commitment: "confirmed" }]) as Promise<{
+          value?: number;
+        }>,
+        rpcCall(rpcUrl, "getTokenAccountsByOwner", [
+          address,
+          { programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" },
+          { encoding: "jsonParsed" },
+        ]).catch(() => ({ value: [] })) as Promise<{
+          value?: Array<{
+            account?: {
+              data?: {
+                parsed?: {
+                  info?: {
+                    mint?: string;
+                    tokenAmount?: { uiAmount?: number | null; decimals?: number };
+                  };
+                };
+              };
+            };
+          }>;
+        }>,
+        rpcCall(rpcUrl, "getTokenAccountsByOwner", [
+          address,
+          { programId: "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" },
+          { encoding: "jsonParsed" },
+        ]).catch(() => ({ value: [] })) as Promise<{
+          value?: Array<{
+            account?: {
+              data?: {
+                parsed?: {
+                  info?: {
+                    mint?: string;
+                    tokenAmount?: { uiAmount?: number | null; decimals?: number };
+                  };
+                };
+              };
+            };
+          }>;
+        }>,
+      ]);
+
+      const sol = Number(balResult?.value ?? 0) / 1_000_000_000;
+      const tokens: Array<{ mint: string; symbol: string; amount: number; decimals: number }> = [];
+      for (const acct of [...(splResult?.value ?? []), ...(spl2022Result?.value ?? [])]) {
+        const info = acct.account?.data?.parsed?.info;
+        const mint = info?.mint;
+        const uiAmount = info?.tokenAmount?.uiAmount ?? 0;
+        const decimals = info?.tokenAmount?.decimals ?? 0;
+        if (mint && uiAmount && uiAmount > 0) {
+          tokens.push({
+            mint,
+            symbol: SOL_KNOWN_MINTS[mint] || `${mint.slice(0, 4)}..${mint.slice(-4)}`,
+            amount: uiAmount,
+            decimals,
+          });
+        }
+      }
+      tokens.sort((a, b) => b.amount - a.amount);
+      return jsonResponse({
+        address,
+        sol: Number(sol.toFixed(4)),
+        tokens: tokens.slice(0, 12),
+        fetchedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  return jsonResponse(
+    { error: lastErr instanceof Error ? lastErr.message : "Solana RPC unavailable." },
+    502
+  );
+}
+
+let perpsCache: { markets: unknown[]; fetchedAt: number } | null = null;
+async function handlePerpsMarkets(): Promise<Response> {
+  const now = Date.now();
+  if (perpsCache && now - perpsCache.fetchedAt < 30_000) {
+    return jsonResponse({
+      markets: perpsCache.markets,
+      fetchedAt: new Date(perpsCache.fetchedAt).toISOString(),
+      source: "Hyperliquid Live Perp Telemetry",
+      cached: true,
+    });
+  }
+
+  const PERP_UNIVERSE_MAP = [
+    { hlNames: ["BTC"], base: "BTC", coinId: "bitcoin" },
+    { hlNames: ["SOL"], base: "SOL", coinId: "solana" },
+    { hlNames: ["ETH"], base: "ETH", coinId: "ethereum" },
+    { hlNames: ["SUI"], base: "SUI", coinId: "sui" },
+    { hlNames: ["JUP"], base: "JUP", coinId: "jupiter-exchange-solana" },
+    { hlNames: ["WIF"], base: "WIF", coinId: "dogwifcoin" },
+    { hlNames: ["DOGE"], base: "DOGE", coinId: "dogecoin" },
+    { hlNames: ["AVAX"], base: "AVAX", coinId: "avalanche-2" },
+  ];
+
+  try {
+    const hlRes = await fetch("https://api.hyperliquid.xyz/info", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ type: "metaAndAssetCtxs" }),
+    });
+    if (!hlRes.ok) throw new Error(`Hyperliquid returned HTTP ${hlRes.status}`);
+
+    const payload = (await hlRes.json()) as [
+      { universe?: Array<{ name?: string; maxLeverage?: number }> },
+      Array<{
+        funding?: string;
+        openInterest?: string;
+        prevDayPx?: string;
+        dayNtlVlm?: string;
+        markPx?: string;
+      }>
+    ];
+    const universe = payload?.[0]?.universe ?? [];
+    const ctxs = payload?.[1] ?? [];
+    const idxByName = new Map<string, number>();
+    universe.forEach((u, i) => {
+      if (u?.name) idxByName.set(u.name.toUpperCase(), i);
+    });
+
+    const markets = PERP_UNIVERSE_MAP.map((spec) => {
+      const idx = idxByName.get(spec.hlNames[0]);
+      if (idx === undefined || !ctxs[idx]) return null;
+      const meta = universe[idx];
+      const ctx = ctxs[idx];
+      const markPrice = Number(ctx.markPx ?? 0);
+      const prevDayPrice = Number(ctx.prevDayPx ?? markPrice);
+      const fundingRate1h = Number(ctx.funding ?? 0);
+      const openInterestCoins = Number(ctx.openInterest ?? 0);
+      const change24hPct =
+        prevDayPrice > 0 ? ((markPrice - prevDayPrice) / prevDayPrice) * 100 : 0;
+      return {
+        symbol: `${spec.base}-PERP`,
+        coinId: spec.coinId,
+        markPrice,
+        fundingRate1h,
+        fundingRate8hPct: Number((fundingRate1h * 8 * 100).toFixed(4)),
+        openInterestCoins,
+        openInterestUsd: openInterestCoins * markPrice,
+        dayVolumeUsd: Number(ctx.dayNtlVlm ?? 0),
+        prevDayPrice,
+        change24hPct: Number(change24hPct.toFixed(2)),
+        maxLeverage: Number(meta?.maxLeverage ?? 20),
+        source: "Hyperliquid Live Perp Telemetry",
+      };
+    }).filter((m): m is NonNullable<typeof m> => Boolean(m && m.markPrice > 0));
+
+    perpsCache = { markets, fetchedAt: now };
+    return jsonResponse({
+      markets,
+      fetchedAt: new Date(now).toISOString(),
+      source: "Hyperliquid Live Perp Telemetry",
+      cached: false,
+    });
+  } catch (err) {
+    if (perpsCache) {
+      return jsonResponse({
+        markets: perpsCache.markets,
+        fetchedAt: new Date(perpsCache.fetchedAt).toISOString(),
+        source: "Hyperliquid Live Perp Telemetry",
+        cached: true,
+      });
+    }
+    return jsonResponse(
+      { error: err instanceof Error ? err.message : "Perp telemetry failed" },
+      502
+    );
+  }
+}
+
+export async function onRequest(context: CFContext): Promise<Response> {
+  const { request, env } = context;
+  const url = new URL(request.url);
+  const pathname = url.pathname.replace(/\/+$/, "") || "/";
+
+  if (pathname === "/api/health" && request.method === "GET") {
+    return jsonResponse({
+      ok: true,
+      hasGeminiKey: Boolean(resolveGeminiKey(env)),
+      runtime: "cloudflare-pages",
+    });
+  }
+
+  if (pathname === "/api/gemini/stream" && request.method === "POST") {
+    return handleGeminiStream(request, env);
+  }
+
+  if (pathname === "/api/gemini/analyze-voice" && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as { samples?: unknown[] };
+    if (!Array.isArray(body.samples) || body.samples.length === 0) {
+      return jsonResponse({ error: "At least one post sample is required." }, 400);
+    }
+    try {
+      const joined = body.samples
+        .map((s, idx) => `--- SAMPLE ${idx + 1} ---\n${String(s).trim()}`)
+        .join("\n\n");
+      const text = await generateGeminiJsonWithFallback(env, (model) =>
+        buildGeminiRestBody({
+          model,
+          contents: `Analyze the exact writing voice of the following user social posts or scripts. Measure real patterns strictly from these samples; do not invent traits not present in the text.\n\n${joined}`,
+          systemInstruction:
+            "You are a precise linguistic style analyzer. Return accurate quantitative and qualitative voice metrics based strictly on the provided samples.",
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: "OBJECT",
+            properties: {
+              avg_word_count: { type: "NUMBER" },
+              avg_sentence_length: { type: "NUMBER" },
+              emoji_frequency: { type: "STRING" },
+              hashtag_use: { type: "STRING" },
+              slang_words: { type: "ARRAY", items: { type: "STRING" } },
+              sentence_rhythm: { type: "STRING" },
+              signature_phrases: { type: "ARRAY", items: { type: "STRING" } },
+              voice_summary: { type: "ARRAY", items: { type: "STRING" } },
+            },
+            required: [
+              "avg_word_count",
+              "avg_sentence_length",
+              "emoji_frequency",
+              "hashtag_use",
+              "slang_words",
+              "sentence_rhythm",
+              "signature_phrases",
+              "voice_summary",
+            ],
+          },
+        })
+      );
+      return jsonResponse(JSON.parse((text || "{}").trim()));
+    } catch (err) {
+      const status = (err as { status?: number })?.status || 500;
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Voice analysis failed" },
+        status
+      );
+    }
+  }
+
+  if (pathname === "/api/gemini/draft-post" && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as {
+      samples?: unknown[];
+      voiceProfile?: unknown;
+      userMemory?: {
+        communicationStyle?: string;
+        tradingBackground?: string;
+        contentAngles?: unknown[];
+      };
+      tradingFocus?: unknown;
+      contentFormats?: unknown;
+      contentAngles?: unknown;
+      source?: unknown;
+      format?: unknown;
+      topic?: unknown;
+      context?: unknown;
+    };
+    const sampleList = Array.isArray(body.samples) ? body.samples.filter(Boolean) : [];
+    const hasMemory = Boolean(
+      body.userMemory &&
+        (body.userMemory.communicationStyle ||
+          body.userMemory.tradingBackground ||
+          (Array.isArray(body.userMemory.contentAngles) &&
+            body.userMemory.contentAngles.length > 0))
+    );
+    if (sampleList.length === 0 && !hasMemory && !body.topic) {
+      return jsonResponse(
+        { error: "Provide writing samples or chat context/topic so Henzy can draft accurately." },
+        400
+      );
+    }
+
+    const fmt = String(body.format || "tweet").toLowerCase();
+    const formatGuide =
+      fmt === "short_script"
+        ? "Format as a punchy 45-60s TikTok/Reels/Shorts production script with clear sections: [HOOK (0-3s)], [VISUAL / B-ROLL], [SCRIPT], [CTA]."
+        : fmt === "youtube_script"
+          ? "Format as a structured YouTube video script with clear sections: [HOOK], [INTRO], [CHART / TRADE BREAKDOWN], [KEY LESSON], [CTA]."
+          : fmt === "thread"
+            ? "Format as a tight 4-6 part X/Twitter thread numbered 1/, 2/, etc., with high signal and zero fluff."
+            : fmt === "newsletter"
+              ? "Format as a concise creator market note / newsletter block with a sharp subject line, thesis, data points, and takeaway."
+              : fmt === "alpha_call"
+                ? "Format as a disciplined setup breakdown post: Asset + Trigger + Invalidation + Risk note (no promises of returns)."
+                : "Format as a crisp single X/Twitter post ready to copy-paste.";
+
+    try {
+      const draft = await generateGeminiJsonWithFallback(env, (model) =>
+        buildGeminiRestBody({
+          model,
+          contents: JSON.stringify({
+            task: "Draft authentic creator content (post or video script) strictly tailored to this user's voice, content angles, market focus, and verified portfolio/market context.",
+            source: body.source,
+            format: fmt,
+            format_instructions: formatGuide,
+            topic: body.topic,
+            trading_focus: body.tradingFocus,
+            preferred_content_formats: body.contentFormats,
+            learned_content_angles: body.contentAngles,
+            verified_context: body.context,
+            voice_profile: body.voiceProfile,
+            user_memory: body.userMemory,
+            user_past_posts: sampleList,
+          }),
+          systemInstruction:
+            "You write ONLY in the user's authentic voice extracted from their past posts or learned communication style/content angles. Follow format_instructions strictly. Never sound like a generic AI or hype marketer. Never fabricate prices, P&L, or news not present in verified_context. Output ONLY the draft text itself with no preamble.",
+        })
+      );
+      return jsonResponse({ draft: draft.trim() });
+    } catch (err) {
+      const status = (err as { status?: number })?.status || 500;
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Failed to draft post" },
+        status
+      );
+    }
+  }
+
+  if (pathname === "/api/gemini/learn-user" && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as {
+      messages?: Array<{ role?: string; text?: string }>;
+      currentMemory?: unknown;
+    };
+    if (!Array.isArray(body.messages) || body.messages.length === 0) {
+      return jsonResponse({ error: "Conversation messages array required." }, 400);
+    }
+    try {
+      const recentTranscript = body.messages
+        .slice(-12)
+        .map((m) => `${String(m.role || "user").toUpperCase()}: ${String(m.text || "").slice(0, 600)}`)
+        .join("\n");
+      const text = await generateGeminiJsonWithFallback(
+        env,
+        (model) =>
+          buildGeminiRestBody({
+            model,
+            contents: JSON.stringify({
+              task: "Incrementally update the user's living profile based strictly on facts, preferences, speech habits, trading background, content formats, content angles, and experiences revealed in the transcript.",
+              existing_memory: body.currentMemory ?? {},
+              recent_transcript: recentTranscript,
+            }),
+            systemInstruction:
+              "You are Henzy's memory synthesizer. Merge new details from the user's messages into existing_memory without overwriting valid existing facts unless corrected. Never invent traits. Keep arrays concise (max 8 items).",
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: "OBJECT",
+              properties: {
+                preferredName: { type: "STRING" },
+                tradingBackground: { type: "STRING" },
+                communicationStyle: { type: "STRING" },
+                likesAndPreferences: { type: "ARRAY", items: { type: "STRING" } },
+                dislikesOrAvoid: { type: "ARRAY", items: { type: "STRING" } },
+                memorableExperiences: { type: "ARRAY", items: { type: "STRING" } },
+                favoriteAssets: { type: "ARRAY", items: { type: "STRING" } },
+                contentAngles: { type: "ARRAY", items: { type: "STRING" } },
+                contentFormats: { type: "ARRAY", items: { type: "STRING" } },
+              },
+              required: [
+                "tradingBackground",
+                "communicationStyle",
+                "likesAndPreferences",
+                "dislikesOrAvoid",
+                "memorableExperiences",
+                "favoriteAssets",
+                "contentAngles",
+                "contentFormats",
+              ],
+            },
+          }),
+        true
+      );
+      return jsonResponse(JSON.parse((text || "{}").trim()));
+    } catch (err) {
+      const status = (err as { status?: number })?.status || 500;
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Failed to update user memory" },
+        status
+      );
+    }
+  }
+
+  if (pathname === "/api/gemini/proactive-scan" && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as {
+      candidates?: unknown[];
+      portfolio?: unknown;
+      mandate?: unknown;
+      userMemory?: unknown;
+      tradingFocus?: string;
+      isInitialGreeting?: boolean;
+    };
+    if (!Array.isArray(body.candidates) || body.candidates.length === 0) {
+      return jsonResponse({ error: "Live market candidates array required." }, 400);
+    }
+    const focusLabel =
+      body.tradingFocus === "meme"
+        ? "MEME COINS ONLY (Solana meme tokens + DexScreener/Jupiter)"
+        : body.tradingFocus === "perpetual"
+          ? "PERPETUAL FUTURES ONLY (Long/Short leveraged perp contracts with funding/OI telemetry)"
+          : body.tradingFocus === "spot"
+            ? "SPOT MAJORS ONLY (spot crypto pairs, zero memes/leverage)"
+            : "ALL MARKETS (Spot, Perps, and Memes)";
+    try {
+      const text = await generateGeminiJsonWithFallback(
+        env,
+        (model) =>
+          buildGeminiRestBody({
+            model,
+            contents: JSON.stringify({
+              task: body.isInitialGreeting
+                ? `Open the trading session proactively by texting the user first with the sharpest mandate-compliant opportunity tailored strictly to their desk focus (${focusLabel}).`
+                : `Evaluate the live market signal below (filtered for ${focusLabel}) and decide if it warrants proactively texting the user with a concise, disciplined trade opportunity or position review.`,
+              trading_focus: body.tradingFocus || "all",
+              live_candidates: body.candidates,
+              paper_portfolio: body.portfolio,
+              mandate_rules: body.mandate,
+              user_memory: body.userMemory,
+            }),
+            systemInstruction:
+              "You are Henzy — a crisp, disciplined crypto trading coach texting the user first when you spot a real market setup. Respect trading_focus strictly. Paper trading only; NEVER promise returns; NEVER invent prices; ALWAYS respect mandate_rules; include the live data attribution ('Data by CoinGecko API' or 'Hyperliquid Live Perp Telemetry') and end with 'Your call.' Keep message tight (3-5 short lines).",
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: "OBJECT",
+              properties: {
+                shouldAlert: { type: "BOOLEAN" },
+                coinId: { type: "STRING" },
+                symbol: { type: "STRING" },
+                side: { type: "STRING" },
+                marketKind: { type: "STRING" },
+                leverage: { type: "NUMBER" },
+                suggestedUsd: { type: "NUMBER" },
+                headline: { type: "STRING" },
+                signalType: { type: "STRING" },
+                message: { type: "STRING" },
+              },
+              required: [
+                "shouldAlert",
+                "coinId",
+                "symbol",
+                "side",
+                "marketKind",
+                "suggestedUsd",
+                "headline",
+                "signalType",
+                "message",
+              ],
+            },
+          }),
+        true
+      );
+      return jsonResponse(JSON.parse((text || "{}").trim()));
+    } catch (err) {
+      const status = (err as { status?: number })?.status || 500;
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Proactive scan failed" },
+        status
+      );
+    }
+  }
+
+  if (pathname === "/api/coingecko" && request.method === "GET") {
+    return handleCoinGecko(url, env);
+  }
+  if (pathname === "/api/jupiter/quote" && request.method === "GET") {
+    return handleJupiterQuote(url);
+  }
+  if (pathname === "/api/memes/research" && request.method === "GET") {
+    return handleMemeResearch(url);
+  }
+  if (pathname === "/api/solana/wallet" && request.method === "GET") {
+    return handleSolanaWallet(url, env);
+  }
+  if (pathname === "/api/perps/markets" && request.method === "GET") {
+    return handlePerpsMarkets();
+  }
+
+  if (pathname === "/api/alpaca/status" && request.method === "GET") {
+    const key = env.ALPACA_API_KEY?.trim();
+    const secret = env.ALPACA_SECRET_KEY?.trim();
+    if (!key || !secret || key.startsWith("MY_") || secret.startsWith("MY_")) {
+      return jsonResponse({
+        mode: "alpaca_simulated",
+        connected: false,
+        note: "Simulated Alpaca Paper Spot Desk active (uses live CoinGecko pricing + 0.1% fee/slippage).",
+      });
+    }
+    try {
+      const r = await fetch("https://paper-api.alpaca.markets/v2/account", {
+        headers: {
+          "APCA-API-KEY-ID": key,
+          "APCA-API-SECRET-KEY": secret,
+          Accept: "application/json",
+        },
+      });
+      if (!r.ok) {
+        return jsonResponse({
+          mode: "alpaca_simulated",
+          connected: false,
+          note: `Alpaca Paper credentials returned HTTP ${r.status}; using local simulated desk.`,
+        });
+      }
+      const acct = (await r.json()) as {
+        status?: string;
+        buying_power?: string;
+        cash?: string;
+        equity?: string;
+      };
+      return jsonResponse({
+        mode: "alpaca_live_paper",
+        connected: true,
+        status: acct.status ?? "ACTIVE",
+        buyingPower: Number(acct.buying_power ?? 0),
+        cash: Number(acct.cash ?? 0),
+        equity: Number(acct.equity ?? 0),
+        note: "Connected to Alpaca Paper Trading API.",
+      });
+    } catch {
+      return jsonResponse({
+        mode: "alpaca_simulated",
+        connected: false,
+        note: "Alpaca Paper API unreachable; local simulated desk active.",
+      });
+    }
+  }
+
+  if (pathname === "/api/alpaca/order" && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as {
+      symbol?: string;
+      side?: string;
+      notionalUsd?: number;
+    };
+    const symbol = (body.symbol || "").trim().toUpperCase();
+    const side = body.side === "sell" ? "sell" : body.side === "buy" ? "buy" : null;
+    const notional = Number(body.notionalUsd ?? 0);
+    if (!symbol || !/^[A-Z]{2,10}\/USD$/.test(symbol)) {
+      return jsonResponse(
+        { error: "Crypto pair symbol required (e.g. SOL/USD, BTC/USD)." },
+        400
+      );
+    }
+    if (!side || !Number.isFinite(notional) || notional <= 0) {
+      return jsonResponse(
+        { error: "Valid side and positive notionalUsd required." },
+        400
+      );
+    }
+    return jsonResponse({
+      mode: "alpaca_simulated",
+      accepted: true,
+      orderId: `sim_alp_${Date.now()}`,
+      symbol,
+      side,
+      notionalUsd: notional,
+    });
+  }
+
+  if (pathname === "/api/auth/wallet-nonce" && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as { address?: string };
+    const address = typeof body.address === "string" ? body.address.trim() : "";
+    if (!isValidMint(address)) {
+      return jsonResponse({ error: "Valid Solana wallet address required." }, 400);
+    }
+    const rand = new Uint8Array(12);
+    crypto.getRandomValues(rand);
+    const randHex = Array.from(rand, (b) => b.toString(16).padStart(2, "0")).join("");
+    const nowMs = Date.now();
+    const nonce = `${nowMs}.${randHex}`;
+    const issuedAt = new Date(nowMs).toISOString();
+    const message = [
+      "Henzy Paper Coaching — Wallet Verification",
+      `Wallet: ${address}`,
+      `Nonce: ${nonce}`,
+      `Issued: ${issuedAt}`,
+      "Read-only identity verification. No funds or transactions are signed.",
+    ].join("\n");
+    return jsonResponse({ nonce, message, expiresInSec: 300 });
+  }
+
+  if (pathname === "/api/auth/wallet-verify" && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as {
+      address?: string;
+      nonce?: string;
+      signature?: string;
+    };
+    const address = typeof body.address === "string" ? body.address.trim() : "";
+    const nonce = typeof body.nonce === "string" ? body.nonce.trim() : "";
+    const signature = typeof body.signature === "string" ? body.signature.trim() : "";
+    if (!isValidMint(address) || !nonce || !signature) {
+      return jsonResponse(
+        { error: "address, nonce, and signature are required." },
+        400
+      );
+    }
+    const [tsStr] = nonce.split(".");
+    const issuedMs = Number(tsStr);
+    if (
+      !Number.isFinite(issuedMs) ||
+      issuedMs <= 0 ||
+      Date.now() - issuedMs > 5 * 60 * 1000
+    ) {
+      return jsonResponse({ error: "Challenge nonce invalid or expired." }, 400);
+    }
+
+    const decodeB58 = (input: string): Uint8Array => {
+      const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+      const bytes: number[] = [0];
+      for (let i = 0; i < input.length; i++) {
+        const val = ALPHABET.indexOf(input[i]);
+        if (val < 0) throw new Error("Invalid Base58");
+        let carry = val;
+        for (let j = 0; j < bytes.length; j++) {
+          carry += bytes[j] * 58;
+          bytes[j] = carry & 0xff;
+          carry >>= 8;
+        }
+        while (carry > 0) {
+          bytes.push(carry & 0xff);
+          carry >>= 8;
+        }
+      }
+      for (let i = 0; i < input.length && input[i] === "1"; i++) bytes.push(0);
+      return Uint8Array.from(bytes.reverse());
+    };
+
+    try {
+      const pubBytes = decodeB58(address);
+      if (pubBytes.length !== 32) {
+        return jsonResponse({ error: "Invalid Solana public key length." }, 400);
+      }
+      const spki = new Uint8Array(12 + 32);
+      spki.set([0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00], 0);
+      spki.set(pubBytes, 12);
+
+      const sigBinStr = atob(signature);
+      const sigBytes = new Uint8Array(sigBinStr.length);
+      for (let i = 0; i < sigBinStr.length; i++) sigBytes[i] = sigBinStr.charCodeAt(i);
+      if (sigBytes.length !== 64) {
+        return jsonResponse({ error: "Invalid Ed25519 signature length." }, 400);
+      }
+
+      const issuedAt = new Date(issuedMs).toISOString();
+      const expectedMessage = [
+        "Henzy Paper Coaching — Wallet Verification",
+        `Wallet: ${address}`,
+        `Nonce: ${nonce}`,
+        `Issued: ${issuedAt}`,
+        "Read-only identity verification. No funds or transactions are signed.",
+      ].join("\n");
+
+      const key = await crypto.subtle.importKey("spki", spki, { name: "Ed25519" }, false, [
+        "verify",
+      ]);
+      const valid = await crypto.subtle.verify(
+        "Ed25519",
+        key,
+        sigBytes,
+        new TextEncoder().encode(expectedMessage)
+      );
+      if (!valid) {
+        return jsonResponse({ error: "Invalid Solana Ed25519 signature." }, 401);
+      }
+      return jsonResponse({
+        verified: true,
+        address,
+        verifiedAt: new Date().toISOString(),
+      });
+    } catch {
+      return jsonResponse({ error: "Malformed signature or wallet address." }, 400);
+    }
+  }
+
+  return jsonResponse({ error: `Not found: ${pathname}` }, 404);
+}
