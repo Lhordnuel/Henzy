@@ -150,6 +150,33 @@ export async function getLivePaperPortfolio(): Promise<PortfolioSnapshot> {
         liveMap[m.coinId] = m.markPrice;
       }
     }
+
+    const unpricedMintPositions = portfolio.positions.filter(
+      (p) => p.mint && (!liveMap[p.coin_id] || liveMap[p.coin_id] <= 0)
+    );
+    if (unpricedMintPositions.length > 0) {
+      await Promise.all(
+        unpricedMintPositions.slice(0, 6).map(async (p) => {
+          try {
+            const res = await fetch(
+              `/api/memes/research?q=${encodeURIComponent(p.mint!)}`
+            );
+            if (!res.ok) return;
+            const data = (await res.json()) as {
+              found?: boolean;
+              pair?: { priceUsd?: string };
+            };
+            const px = Number(data.pair?.priceUsd || 0);
+            if (data.found && px > 0) {
+              liveMap[p.coin_id] = px;
+            }
+          } catch {
+            // ignore individual lookup error
+          }
+        })
+      );
+    }
+
     return computePortfolioSnapshot(
       portfolio,
       liveMap,
@@ -206,6 +233,32 @@ export async function checkMandate(
     for (const m of perpRes.markets) {
       liveMap[m.coinId] = m.markPrice;
     }
+  }
+
+  const unpricedMintPositions = portfolio.positions.filter(
+    (p) => p.mint && (!liveMap[p.coin_id] || liveMap[p.coin_id] <= 0)
+  );
+  if (unpricedMintPositions.length > 0) {
+    await Promise.all(
+      unpricedMintPositions.slice(0, 6).map(async (p) => {
+        try {
+          const res = await fetch(
+            `/api/memes/research?q=${encodeURIComponent(p.mint!)}`
+          );
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            found?: boolean;
+            pair?: { priceUsd?: string };
+          };
+          const px = Number(data.pair?.priceUsd || 0);
+          if (data.found && px > 0) {
+            liveMap[p.coin_id] = px;
+          }
+        } catch {
+          // ignore
+        }
+      })
+    );
   }
 
   if (
@@ -725,7 +778,11 @@ export async function placePaperTrade(
     }
     const existing = portfolio.positions[existingIdx];
     const execPrice = spotPrice * (1 - effectiveSlippageRate);
-    const maxQtyToSell = Math.min(existing.qty, amountUsd / spotPrice);
+    const fullPositionUsd = existing.qty * spotPrice;
+    const isFullClose = amountUsd >= fullPositionUsd * 0.995;
+    const maxQtyToSell = isFullClose
+      ? existing.qty
+      : Math.min(existing.qty, amountUsd / spotPrice);
     const grossProceeds = maxQtyToSell * execPrice;
     const feeUsd = grossProceeds * FEE_RATE;
     const netCash = grossProceeds - feeUsd;
@@ -733,7 +790,7 @@ export async function placePaperTrade(
 
     portfolio.cash += netCash;
     existing.qty -= maxQtyToSell;
-    if (existing.qty <= 1e-8) {
+    if (isFullClose || existing.qty <= 1e-8) {
       portfolio.positions.splice(existingIdx, 1);
     }
 

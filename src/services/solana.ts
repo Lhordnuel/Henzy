@@ -25,8 +25,8 @@ const KNOWN_MINTS: Record<string, string> = {
 };
 
 const RPC_ENDPOINTS = [
-  import.meta.env.VITE_SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com",
-  "https://solana-rpc.publicnode.com",
+  import.meta.env.VITE_SOLANA_RPC_URL || "https://solana-rpc.publicnode.com",
+  "https://api.mainnet-beta.solana.com",
 ];
 
 let latestWalletState: WalletContextData = {
@@ -79,6 +79,30 @@ export async function fetchSolanaWalletContext(
 
   const address = pk.toBase58();
   let lastErr: unknown = null;
+
+  try {
+    const serverRes = await fetch(
+      `/api/solana/wallet?address=${encodeURIComponent(address)}`
+    );
+    if (serverRes.ok) {
+      const payload = (await serverRes.json()) as {
+        sol?: number;
+        tokens?: WalletTokenBalance[];
+        fetchedAt?: string;
+      };
+      latestWalletState = {
+        connected: true,
+        address,
+        sol: Number(payload.sol ?? 0),
+        tokens: Array.isArray(payload.tokens) ? payload.tokens : [],
+        read_only: true,
+        fetched_at: payload.fetchedAt || new Date().toISOString(),
+      };
+      return latestWalletState;
+    }
+  } catch (err) {
+    lastErr = err;
+  }
 
   for (const rpcUrl of RPC_ENDPOINTS) {
     try {

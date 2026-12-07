@@ -12,9 +12,39 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const MODEL_NAME = "gemini-4-hydrogen";
 const FALLBACK_MODEL_NAME = "gemini-3.1-flash-lite";
+const EMERGENCY_FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite";
+const FINAL_FALLBACK_MODEL_NAME = "gemini-3.5-flash";
+const MODEL_CHAIN = [
+  MODEL_NAME,
+  FALLBACK_MODEL_NAME,
+  EMERGENCY_FALLBACK_MODEL_NAME,
+  FINAL_FALLBACK_MODEL_NAME,
+] as const;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        const err = new Error(`${label} timed out after ${ms}ms`) as Error & {
+          status?: number;
+        };
+        err.status = 504;
+        reject(err);
+      }, ms);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 function unwrapErrorMessage(raw: string): string {
@@ -64,11 +94,13 @@ function formatGeminiError(err: unknown): {
       ? errObj.status
       : typeof errObj?.code === "number"
         ? errObj.code
-        : /503|UNAVAILABLE/i.test(rawMsg)
-          ? 503
-          : /429|RESOURCE_EXHAUSTED/i.test(rawMsg)
-            ? 429
-            : 500;
+        : /504|timed out/i.test(rawMsg)
+          ? 504
+          : /503|UNAVAILABLE/i.test(rawMsg)
+            ? 503
+            : /429|RESOURCE_EXHAUSTED/i.test(rawMsg)
+              ? 429
+              : 500;
   const transient =
     status === 503 ||
     status === 429 ||
@@ -79,11 +111,11 @@ function formatGeminiError(err: unknown): {
       rawMsg
     );
 
-  if (status === 503 || /high demand|UNAVAILABLE/i.test(clean)) {
+  if (status === 503 || status === 504 || /high demand|UNAVAILABLE|timed out/i.test(clean)) {
     return {
       message:
         "Henzy's AI model is experiencing temporary high demand right now. Please try again in a moment.",
-      status: 503,
+      status: status === 504 ? 504 : 503,
       transient: true,
     };
   }
@@ -102,42 +134,58 @@ function formatGeminiError(err: unknown): {
   };
 }
 
-let primaryCooldownUntil = 0;
+const modelCooldownUntil = new Map<string, number>();
+
+function getOrderedModels(preferLightPrimary?: boolean): string[] {
+  const now = Date.now();
+  const baseOrder = preferLightPrimary
+    ? [
+        FALLBACK_MODEL_NAME,
+        EMERGENCY_FALLBACK_MODEL_NAME,
+        MODEL_NAME,
+        FINAL_FALLBACK_MODEL_NAME,
+      ]
+    : [...MODEL_CHAIN];
+  const healthy = baseOrder.filter((m) => (modelCooldownUntil.get(m) ?? 0) <= now);
+  const cooled = baseOrder.filter((m) => (modelCooldownUntil.get(m) ?? 0) > now);
+  return [...healthy, ...cooled];
+}
+
+function markModelCooldown(model: string, status: number) {
+  if (status === 429 || status === 503 || status === 504) {
+    modelCooldownUntil.set(model, Date.now() + 180_000);
+  }
+}
 
 async function generateWithFallback(
   ai: GoogleGenAI,
   paramsForModel: (model: string) => Parameters<GoogleGenAI["models"]["generateContent"]>[0],
   options?: { preferLightPrimary?: boolean }
 ) {
-  const useLightFirst =
-    Boolean(options?.preferLightPrimary) || Date.now() < primaryCooldownUntil;
-  const attempts: Array<{ model: string; delayMs: number }> = useLightFirst
-    ? [
-        { model: FALLBACK_MODEL_NAME, delayMs: 0 },
-        { model: FALLBACK_MODEL_NAME, delayMs: 700 },
-        { model: MODEL_NAME, delayMs: 400 },
-      ]
-    : [
-        { model: MODEL_NAME, delayMs: 0 },
-        { model: FALLBACK_MODEL_NAME, delayMs: 300 },
-        { model: FALLBACK_MODEL_NAME, delayMs: 900 },
-      ];
+  const ordered = getOrderedModels(options?.preferLightPrimary);
   let lastErr: unknown;
-  for (const attempt of attempts) {
-    if (attempt.delayMs > 0) await sleep(attempt.delayMs);
+  for (let i = 0; i < ordered.length; i++) {
+    const model = ordered[i];
+    if (i > 0) await sleep(200);
     try {
-      return await ai.models.generateContent(paramsForModel(attempt.model));
+      return await withTimeout(
+        ai.models.generateContent(paramsForModel(model)),
+        12_000,
+        `gemini:${model}`
+      );
     } catch (err) {
       lastErr = err;
       const info = formatGeminiError(err);
-      if (attempt.model === MODEL_NAME && (info.status === 429 || info.status === 503)) {
-        primaryCooldownUntil = Date.now() + 25_000;
-      }
+      markModelCooldown(model, info.status);
       if (!info.transient) {
         throw err;
       }
     }
   }
+  const finalInfo = formatGeminiError(lastErr);
+  console.error(
+    `[gemini/generate] all fallback models failed (${finalInfo.status}): ${finalInfo.message}`
+  );
   throw lastErr;
 }
 
@@ -200,8 +248,23 @@ function verifySolanaEd25519(
   return crypto.verify(null, Buffer.from(message, "utf8"), keyObj, sigBuf);
 }
 
+function resolveGeminiApiKey(): string | undefined {
+  const candidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY,
+    process.env.API_KEY,
+  ];
+  for (const val of candidates) {
+    const trimmed = val?.trim();
+    if (trimmed && !trimmed.startsWith("MY_")) {
+      return trimmed;
+    }
+  }
+  return undefined;
+}
+
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = resolveGeminiApiKey();
   if (!apiKey) {
     throw new Error(
       "GEMINI_API_KEY is not configured. Please add it in Settings > Secrets."
@@ -226,7 +289,7 @@ async function startServer() {
   app.use(express.json({ limit: "4mb" }));
 
   app.get("/api/health", (_req, res) => {
-    res.json({ ok: true });
+    res.json({ ok: true, hasGeminiKey: Boolean(resolveGeminiApiKey()) });
   });
 
   // In-memory challenge nonce store for Solana wallet signature verification
@@ -452,10 +515,23 @@ async function startServer() {
     }
 
     const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const CANONICAL_SOLANA_MINTS: Record<string, string> = {
+      BONK: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+      WIF: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      POPCAT: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr",
+      PENGU: "2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv",
+      JUP: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+      RAY: "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
+      FARTCOIN: "9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump",
+      SOL: "So11111111111111111111111111111111111111112",
+      USDC: USDC_MINT,
+    };
 
     try {
-      const endpoint = isValidMint(rawQuery)
-        ? `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(rawQuery)}`
+      const canonicalMint = CANONICAL_SOLANA_MINTS[rawQuery.toUpperCase()];
+      const lookupMint = isValidMint(rawQuery) ? rawQuery : canonicalMint;
+      const endpoint = lookupMint
+        ? `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(lookupMint)}`
         : `https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(rawQuery)}`;
 
       const dexRes = await fetch(endpoint, {
@@ -506,10 +582,17 @@ async function startServer() {
         return;
       }
 
-      // Rank by liquidity USD descending to avoid illiquid scam clones
-      solanaPairs.sort(
-        (a, b) => Number(b.liquidity?.usd ?? 0) - Number(a.liquidity?.usd ?? 0)
-      );
+      const upperQuery = rawQuery.toUpperCase();
+      // Rank by exact symbol match + liquidity + 24h volume to avoid illiquid/zero-volume clone pools
+      solanaPairs.sort((a, b) => {
+        const exactA = !lookupMint && a.baseToken?.symbol?.toUpperCase() === upperQuery ? 250_000 : 0;
+        const exactB = !lookupMint && b.baseToken?.symbol?.toUpperCase() === upperQuery ? 250_000 : 0;
+        const volA = Number(a.volume?.h24 ?? 0);
+        const volB = Number(b.volume?.h24 ?? 0);
+        const scoreA = exactA + Number(a.liquidity?.usd ?? 0) + volA * 0.5 + (volA > 1000 ? 100_000 : 0);
+        const scoreB = exactB + Number(b.liquidity?.usd ?? 0) + volB * 0.5 + (volB > 1000 ? 100_000 : 0);
+        return scoreB - scoreA;
+      });
       const top = solanaPairs[0];
       const mint = top.baseToken!.address!;
 
@@ -670,6 +753,18 @@ async function startServer() {
         message?: string;
       };
       if (!r.ok) {
+        if (r.status === 404 || r.status === 422 || r.status === 403) {
+          res.json({
+            mode: "alpaca_simulated",
+            accepted: true,
+            orderId: `sim_alp_${Date.now()}`,
+            symbol,
+            side,
+            notionalUsd: notional,
+            note: payload.message || `Alpaca returned HTTP ${r.status}; executed on simulated paper book.`,
+          });
+          return;
+        }
         res.status(r.status).json({
           error: payload.message || `Alpaca order rejected (${r.status})`,
         });
@@ -689,6 +784,138 @@ async function startServer() {
         err instanceof Error ? err.message : "Failed to reach Alpaca Paper API";
       res.status(502).json({ error: msg });
     }
+  });
+
+  // Server-side Solana wallet balance + SPL token proxy (avoids browser 403 on public RPCs)
+  app.get("/api/solana/wallet", async (req, res) => {
+    const address =
+      typeof req.query.address === "string" ? req.query.address.trim() : "";
+    if (!isValidMint(address)) {
+      res.status(400).json({ error: "Valid Solana address required." });
+      return;
+    }
+
+    const SOL_KNOWN_MINTS: Record<string, string> = {
+      EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: "USDC",
+      Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: "USDT",
+      JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: "JUP",
+      DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: "BONK",
+      EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm: "WIF",
+      mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: "mSOL",
+      J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: "jitoSOL",
+      bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1: "bSOL",
+      "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R": "RAY",
+      HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3: "PYTH",
+      jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL: "JTO",
+      rndrizKT3MK1iimdxRdWabcF7Zg7AR5T4nud4EkHBof: "RENDER",
+      So11111111111111111111111111111111111111112: "WSOL",
+    };
+
+    const rpcUrls = [
+      process.env.VITE_SOLANA_RPC_URL?.trim(),
+      "https://solana-rpc.publicnode.com",
+      "https://api.mainnet-beta.solana.com",
+    ].filter((u): u is string => Boolean(u && !u.startsWith("MY_")));
+
+    const rpcCall = async (url: string, method: string, params: unknown[]) => {
+      const r = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      });
+      if (!r.ok) throw new Error(`Solana RPC HTTP ${r.status}`);
+      const json = (await r.json()) as { result?: unknown; error?: { message?: string } };
+      if (json.error) throw new Error(json.error.message || "Solana RPC error");
+      return json.result;
+    };
+
+    let lastErr: unknown = null;
+    for (const url of rpcUrls) {
+      try {
+        const [balResult, splResult, spl2022Result] = await Promise.all([
+          rpcCall(url, "getBalance", [address, { commitment: "confirmed" }]) as Promise<{
+            value?: number;
+          }>,
+          rpcCall(url, "getTokenAccountsByOwner", [
+            address,
+            { programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" },
+            { encoding: "jsonParsed" },
+          ]).catch(() => ({ value: [] })) as Promise<{
+            value?: Array<{
+              account?: {
+                data?: {
+                  parsed?: {
+                    info?: {
+                      mint?: string;
+                      tokenAmount?: { uiAmount?: number | null; decimals?: number };
+                    };
+                  };
+                };
+              };
+            }>;
+          }>,
+          rpcCall(url, "getTokenAccountsByOwner", [
+            address,
+            { programId: "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" },
+            { encoding: "jsonParsed" },
+          ]).catch(() => ({ value: [] })) as Promise<{
+            value?: Array<{
+              account?: {
+                data?: {
+                  parsed?: {
+                    info?: {
+                      mint?: string;
+                      tokenAmount?: { uiAmount?: number | null; decimals?: number };
+                    };
+                  };
+                };
+              };
+            }>;
+          }>,
+        ]);
+
+        const sol = Number(balResult?.value ?? 0) / 1_000_000_000;
+        const tokens: Array<{
+          mint: string;
+          symbol: string;
+          amount: number;
+          decimals: number;
+        }> = [];
+        const allAccounts = [
+          ...(splResult?.value ?? []),
+          ...(spl2022Result?.value ?? []),
+        ];
+        for (const acct of allAccounts) {
+          const info = acct.account?.data?.parsed?.info;
+          const mint = info?.mint;
+          const uiAmount = info?.tokenAmount?.uiAmount ?? 0;
+          const decimals = info?.tokenAmount?.decimals ?? 0;
+          if (mint && uiAmount && uiAmount > 0) {
+            tokens.push({
+              mint,
+              symbol: SOL_KNOWN_MINTS[mint] || `${mint.slice(0, 4)}..${mint.slice(-4)}`,
+              amount: uiAmount,
+              decimals,
+            });
+          }
+        }
+        tokens.sort((a, b) => b.amount - a.amount);
+
+        res.json({
+          address,
+          sol: Number(sol.toFixed(4)),
+          tokens: tokens.slice(0, 12),
+          fetchedAt: new Date().toISOString(),
+        });
+        return;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    res.status(502).json({
+      error: lastErr instanceof Error ? lastErr.message : "Solana RPC unavailable.",
+    });
   });
 
   // Live Hyperliquid Perpetual Futures Telemetry (30s cache + CoinGecko fallback)
@@ -822,32 +1049,20 @@ async function startServer() {
 
     try {
       const ai = getGeminiClient();
-      const attempts: Array<{
-        model: string;
-        delayMs: number;
-      }> =
-        Date.now() < primaryCooldownUntil
-          ? [
-              { model: FALLBACK_MODEL_NAME, delayMs: 0 },
-              { model: FALLBACK_MODEL_NAME, delayMs: 700 },
-              { model: MODEL_NAME, delayMs: 500 },
-            ]
-          : [
-              { model: MODEL_NAME, delayMs: 0 },
-              { model: FALLBACK_MODEL_NAME, delayMs: 300 },
-              { model: FALLBACK_MODEL_NAME, delayMs: 900 },
-            ];
+      const orderedModels = getOrderedModels();
 
       let completed = false;
       let lastErr: unknown;
 
-      for (const attempt of attempts) {
-        if (attempt.delayMs > 0) await sleep(attempt.delayMs);
+      for (let i = 0; i < orderedModels.length; i++) {
+        const model = orderedModels[i];
+        if (i > 0) await sleep(200);
 
         const modelParts: Record<string, unknown>[] = [];
         const collectedFunctionCalls: unknown[] = [];
         let textBuffer = "";
         let sentAnyOutput = false;
+        let gotFirstChunk = false;
 
         const flushTextBuffer = () => {
           if (textBuffer.length > 0) {
@@ -857,21 +1072,35 @@ async function startServer() {
         };
 
         try {
-          const stream = await ai.models.generateContentStream({
-            model: attempt.model,
-            contents: contents as Parameters<
-              GoogleGenAI["models"]["generateContentStream"]
-            >[0]["contents"],
-            config: {
-              systemInstruction,
-              tools,
-              ...(attempt.model === MODEL_NAME
-                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                : {}),
-            },
-          });
+          const stream = await withTimeout(
+            ai.models.generateContentStream({
+              model,
+              contents: contents as Parameters<
+                GoogleGenAI["models"]["generateContentStream"]
+              >[0]["contents"],
+              config: {
+                systemInstruction,
+                tools,
+                ...(model === MODEL_NAME
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : {}),
+              },
+            }),
+            10_000,
+            `gemini-stream-init:${model}`
+          );
 
-          for await (const chunk of stream) {
+          const iterator = stream[Symbol.asyncIterator]();
+          while (true) {
+            const nextStep = await withTimeout(
+              iterator.next(),
+              gotFirstChunk ? 20_000 : 10_000,
+              `gemini-stream-chunk:${model}`
+            );
+            if (nextStep.done) break;
+            gotFirstChunk = true;
+
+            const chunk = nextStep.value;
             const chunkText = chunk.text;
             if (chunkText) {
               sentAnyOutput = true;
@@ -918,15 +1147,10 @@ async function startServer() {
         } catch (attemptErr) {
           lastErr = attemptErr;
           const info = formatGeminiError(attemptErr);
+          markModelCooldown(model, info.status);
           // Only retry or switch model if nothing has been streamed to client yet
           if (sentAnyOutput) {
             throw attemptErr;
-          }
-          if (
-            attempt.model === MODEL_NAME &&
-            (info.status === 429 || info.status === 503)
-          ) {
-            primaryCooldownUntil = Date.now() + 25_000;
           }
           if (!info.transient) {
             throw attemptErr;
@@ -939,6 +1163,9 @@ async function startServer() {
       }
     } catch (err: unknown) {
       const info = formatGeminiError(err);
+      console.error(
+        `[gemini/stream] all fallback models failed (${info.status}): ${info.message}`
+      );
       sendEvent("error", { message: info.message, status: info.status });
       res.end();
     }

@@ -6,7 +6,7 @@ import {
   Search,
   ShieldAlert,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ALPACA_CRYPTO_PAIRS,
   type AlpacaDeskStatus,
@@ -16,7 +16,9 @@ import {
   type OhlcCandle,
   fetchCoinMarketData,
   fetchHistoricalOhlc,
+  fetchSolanaTokenPriceByMint,
   normalizeCoinId,
+  resolveCoinGeckoToken,
 } from "../services/coingecko";
 import {
   SOLANA_MEME_AND_CORE_TOKENS,
@@ -220,6 +222,7 @@ export function TradeDeskPanel({
   const [chartLoading, setChartLoading] = useState(false);
   const [chartError, setChartError] = useState<string | null>(null);
   const [chartSource, setChartSource] = useState("Data by CoinGecko API");
+  const [chartRetryKey, setChartRetryKey] = useState(0);
   const [liveSpotPrice, setLiveSpotPrice] = useState<number>(0);
 
   // Portfolio & Desk State
@@ -317,10 +320,26 @@ export function TradeDeskPanel({
     [perpMarkets, selectedAsset]
   );
 
-  // Sync spot price from Hyperliquid mark price if available
+  const markPriceRef = useRef<number>(0);
+  markPriceRef.current = activePerpMarket?.markPrice ?? 0;
+
+  // Sync spot price and latest candle from Hyperliquid mark price if available
   useEffect(() => {
     if (activePerpMarket && activePerpMarket.markPrice > 0) {
-      setLiveSpotPrice(activePerpMarket.markPrice);
+      const mp = activePerpMarket.markPrice;
+      setLiveSpotPrice(mp);
+      setChartCandles((prev) => {
+        if (prev.length === 0) return prev;
+        const next = [...prev];
+        const last = next[next.length - 1];
+        next[next.length - 1] = {
+          ...last,
+          close: mp,
+          high: Math.max(last.high, mp),
+          low: Math.min(last.low, mp),
+        };
+        return next;
+      });
     }
   }, [activePerpMarket]);
 
@@ -329,6 +348,7 @@ export function TradeDeskPanel({
     setJupQuote(null);
     setOrderNotice(null);
     setOrderError(null);
+    setLiveSpotPrice(0);
   }, [selectedAsset, subMode]);
 
   // Load real OHLC chart series when asset or timeframe changes
@@ -349,8 +369,9 @@ export function TradeDeskPanel({
             ? "CoinGecko OHLC + Hyperliquid Mark"
             : res.source
         );
-        if (res.candles.length > 0 && !activePerpMarket?.markPrice) {
-          setLiveSpotPrice(res.candles[res.candles.length - 1].close);
+        if (res.candles.length > 0 && !markPriceRef.current) {
+          const lastClose = res.candles[res.candles.length - 1].close;
+          setLiveSpotPrice((prev) => (prev > 0 ? prev : lastClose));
         }
       } catch {
         if (selectedAsset.mint || selectedAsset.isMeme) {
@@ -382,9 +403,9 @@ export function TradeDeskPanel({
     return () => {
       cancelled = true;
     };
-  }, [selectedAsset, timeframe, activePerpMarket?.markPrice]);
+  }, [selectedAsset, timeframe, chartRetryKey]);
 
-  // Live 25s spot tick update on latest candle
+  // Immediate + 25s live spot tick update on latest candle
   useEffect(() => {
     let active = true;
     const tickSpot = async () => {
@@ -423,6 +444,7 @@ export function TradeDeskPanel({
         // silent background tick fallback
       }
     };
+    void tickSpot();
     const timer = window.setInterval(tickSpot, 25_000);
     return () => {
       active = false;
@@ -507,7 +529,32 @@ export function TradeDeskPanel({
       }
 
       const cgId = normalizeCoinId(q);
-      const cg = await fetchCoinMarketData([cgId]);
+      let cg = await fetchCoinMarketData([cgId]).catch(() => ({
+        coins: [],
+      }));
+      if (cg.coins.length === 0) {
+        const resolved = await resolveCoinGeckoToken(q);
+        if (resolved) {
+          cg = await fetchCoinMarketData([resolved.id]).catch(() => ({
+            coins: [],
+          }));
+          if (cg.coins.length === 0 && resolved.mint) {
+            const mintPrice = await fetchSolanaTokenPriceByMint(resolved.mint);
+            if (mintPrice && mintPrice.price > 0) {
+              setSelectedAsset({
+                symbol: resolved.symbol,
+                name: resolved.name,
+                coinId: resolved.id,
+                mint: resolved.mint,
+                isMeme: true,
+              });
+              setLiveSpotPrice(mintPrice.price);
+              setSearchInput("");
+              return;
+            }
+          }
+        }
+      }
       if (cg.coins.length > 0) {
         const c = cg.coins[0];
         const alpacaMatch = ALPACA_CRYPTO_PAIRS.find((p) => p.coinId === c.id);
@@ -529,12 +576,17 @@ export function TradeDeskPanel({
     }
   };
 
+  const isAlpacaSupported = ALPACA_CRYPTO_PAIRS.some(
+    (p) => p.coinId === selectedAsset.coinId
+  );
   const effectiveVenue =
     subMode === "perps"
       ? "perp_sim"
       : subMode === "memes"
         ? "jupiter_sim"
-        : "alpaca_paper";
+        : isAlpacaSupported
+          ? "alpaca_paper"
+          : "coingecko_paper";
 
   const handleCheckAndStage = async () => {
     setChecking(true);
@@ -635,7 +687,7 @@ export function TradeDeskPanel({
         setOrderNotice(
           effectiveVenue === "perp_sim"
             ? `Opened ${perpDirection.toUpperCase()} ${perpLeverage}x ${selectedAsset.symbol} ($${amountUsd} margin) @ ${formatPriceUsd(res.trade?.exec_price || liveSpotPrice)}.`
-            : `Filled ${side.toUpperCase()} $${amountUsd} ${selectedAsset.symbol} @ ${formatPriceUsd(res.trade?.exec_price || liveSpotPrice)} via ${effectiveVenue === "jupiter_sim" ? "Jupiter Sim" : "Alpaca Paper"}.`
+            : `Filled ${side.toUpperCase()} $${amountUsd} ${selectedAsset.symbol} @ ${formatPriceUsd(res.trade?.exec_price || liveSpotPrice)} via ${effectiveVenue === "jupiter_sim" ? "Jupiter Sim" : effectiveVenue === "alpaca_paper" ? "Alpaca Paper" : "CoinGecko Paper"}.`
         );
         setMandateResult(null);
       }
@@ -852,6 +904,7 @@ export function TradeDeskPanel({
         error={chartError}
         entryPrice={openPos?.avg_entry_price ?? null}
         sourceLabel={chartSource}
+        onRetry={() => setChartRetryKey((k) => k + 1)}
       />
 
       {/* Open Position Context Bar if holding */}
@@ -943,7 +996,9 @@ export function TradeDeskPanel({
                 ? "Perp Futures Paper (Hyperliquid)"
                 : subMode === "memes"
                   ? "Jupiter Solana Sim"
-                  : "Alpaca Paper Spot"}
+                  : isAlpacaSupported
+                    ? "Alpaca Paper Spot"
+                    : "CoinGecko Paper Spot"}
             </span>
 
             {subMode === "perps" ? (
@@ -1036,6 +1091,19 @@ export function TradeDeskPanel({
                 Cash ${currentCash.toFixed(0)}
               </span>
               <div className="flex items-center gap-2">
+                {subMode !== "perps" && side === "sell" && openPos && openPos.amount_usd > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAmountUsd(Number(openPos.amount_usd.toFixed(2)));
+                      setMandateResult(null);
+                      setJupQuote(null);
+                    }}
+                    className="text-[11px] text-emerald-400 hover:text-emerald-300 font-medium"
+                  >
+                    Max
+                  </button>
+                )}
                 {[10, 25, 50].map((pct) => (
                   <button
                     key={pct}

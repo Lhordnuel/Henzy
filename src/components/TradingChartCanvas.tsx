@@ -56,6 +56,7 @@ interface TradingChartCanvasProps {
   entryPrice?: number | null;
   sourceLabel?: string;
   onDrawingsSummaryChange?: (summary: string) => void;
+  onRetry?: () => void;
   compact?: boolean;
 }
 
@@ -147,9 +148,11 @@ export function TradingChartCanvas({
   entryPrice = null,
   sourceLabel = "Data by CoinGecko API",
   onDrawingsSummaryChange,
+  onRetry,
   compact = false,
 }: TradingChartCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const mainSeriesRef = useRef<ISeriesApi<SeriesType> | null>(null);
   const volSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
@@ -282,7 +285,7 @@ export function TradingChartCanvas({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selectedDrawingId, drawings, updateDrawings]);
 
-  // Map timestamp ms <-> chart X pixel even outside data range
+  // Map timestamp ms <-> chart X pixel with bracketing candle interpolation
   const timeToX = useCallback((tsMs: number): number | null => {
     const chart = chartRef.current;
     const list = candlesRef.current;
@@ -291,13 +294,26 @@ export function TradingChartCanvas({
     const direct = chart.timeScale().timeToCoordinate(tsSec);
     if (direct !== null) return direct;
 
-    const firstSec = Math.floor(list[0].ts / 1000);
-    const lastSec = Math.floor(list[list.length - 1].ts / 1000);
-    const avgStep =
-      list.length > 1
-        ? Math.max(1, (lastSec - firstSec) / (list.length - 1))
-        : 3600;
-    const logical = (tsSec - firstSec) / avgStep;
+    let logical = 0;
+    const firstMs = list[0].ts;
+    const lastMs = list[list.length - 1].ts;
+    if (list.length === 1) {
+      logical = (tsMs - firstMs) / 3_600_000;
+    } else if (tsMs <= firstMs) {
+      const step = Math.max(1000, list[1].ts - list[0].ts);
+      logical = (tsMs - firstMs) / step;
+    } else if (tsMs >= lastMs) {
+      const step = Math.max(1000, list[list.length - 1].ts - list[list.length - 2].ts);
+      logical = list.length - 1 + (tsMs - lastMs) / step;
+    } else {
+      for (let i = 0; i < list.length - 1; i++) {
+        if (tsMs >= list[i].ts && tsMs <= list[i + 1].ts) {
+          const span = Math.max(1, list[i + 1].ts - list[i].ts);
+          logical = i + (tsMs - list[i].ts) / span;
+          break;
+        }
+      }
+    }
     return chart.timeScale().logicalToCoordinate(logical as Logical);
   }, []);
 
@@ -488,13 +504,11 @@ export function TradingChartCanvas({
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
         setCanvasSize({ width, height });
-        if (
-          width > 40 &&
-          height > 40 &&
-          prevWidthRef.current <= 40 &&
-          candlesRef.current.length > 0
-        ) {
-          chart.timeScale().fitContent();
+        if (width > 20 && height > 20) {
+          chart.resize(Math.floor(width), Math.floor(height));
+          if (prevWidthRef.current <= 40 && candlesRef.current.length > 0) {
+            chart.timeScale().fitContent();
+          }
         }
         prevWidthRef.current = width;
         syncTick();
@@ -837,6 +851,11 @@ export function TradingChartCanvas({
   ) => {
     if (activeTool === "cursor") return;
     e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if unsupported
+    }
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
@@ -905,6 +924,13 @@ export function TradingChartCanvas({
   };
 
   const handleOverlayPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
     if (draggingHandle) {
       setDraggingHandle(null);
       return;
@@ -964,12 +990,21 @@ export function TradingChartCanvas({
     pointerDownPtRef.current = null;
   };
 
+  const captureSvgPointer = (pointerId: number) => {
+    try {
+      svgRef.current?.setPointerCapture(pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
   const startBodyDrag = (
     e: React.PointerEvent,
     drawing: ChartDrawing
   ) => {
     if (activeTool !== "cursor") return;
     e.stopPropagation();
+    captureSvgPointer(e.pointerId);
     const svg = (e.currentTarget as SVGElement).ownerSVGElement;
     if (!svg) return;
     const rect = svg.getBoundingClientRect();
@@ -1100,6 +1135,7 @@ export function TradingChartCanvas({
           onPointerDown={(e) => {
             if (activeTool !== "cursor") return;
             e.stopPropagation();
+            captureSvgPointer(e.pointerId);
             setSelectedDrawingId(d.id);
             setDraggingHandle({ drawingId: d.id, part: "hline" });
           }}
@@ -1144,6 +1180,7 @@ export function TradingChartCanvas({
           onPointerDown={(e) => {
             if (activeTool !== "cursor") return;
             e.stopPropagation();
+            captureSvgPointer(e.pointerId);
             setSelectedDrawingId(d.id);
             setDraggingHandle({ drawingId: d.id, part: "vline" });
           }}
@@ -1265,6 +1302,7 @@ export function TradingChartCanvas({
                 onPointerDown={(e) => {
                   if (activeTool !== "cursor") return;
                   e.stopPropagation();
+                  captureSvgPointer(e.pointerId);
                   setSelectedDrawingId(d.id);
                   setDraggingHandle({ drawingId: d.id, part: "p1" });
                 }}
@@ -1280,6 +1318,7 @@ export function TradingChartCanvas({
                 onPointerDown={(e) => {
                   if (activeTool !== "cursor") return;
                   e.stopPropagation();
+                  captureSvgPointer(e.pointerId);
                   setSelectedDrawingId(d.id);
                   setDraggingHandle({ drawingId: d.id, part: "p2" });
                 }}
@@ -1340,6 +1379,7 @@ export function TradingChartCanvas({
                 onPointerDown={(e) => {
                   if (activeTool !== "cursor") return;
                   e.stopPropagation();
+                  captureSvgPointer(e.pointerId);
                   setSelectedDrawingId(d.id);
                   setDraggingHandle({ drawingId: d.id, part: "p1" });
                 }}
@@ -1355,6 +1395,7 @@ export function TradingChartCanvas({
                 onPointerDown={(e) => {
                   if (activeTool !== "cursor") return;
                   e.stopPropagation();
+                  captureSvgPointer(e.pointerId);
                   setSelectedDrawingId(d.id);
                   setDraggingHandle({ drawingId: d.id, part: "p2" });
                 }}
@@ -1370,6 +1411,7 @@ export function TradingChartCanvas({
                 onPointerDown={(e) => {
                   if (activeTool !== "cursor") return;
                   e.stopPropagation();
+                  captureSvgPointer(e.pointerId);
                   setSelectedDrawingId(d.id);
                   setDraggingHandle({ drawingId: d.id, part: "p3" });
                 }}
@@ -1492,6 +1534,7 @@ export function TradingChartCanvas({
                 onPointerDown={(e) => {
                   if (activeTool !== "cursor") return;
                   e.stopPropagation();
+                  captureSvgPointer(e.pointerId);
                   setSelectedDrawingId(d.id);
                   setDraggingHandle({ drawingId: d.id, part: "p1" });
                 }}
@@ -1507,6 +1550,7 @@ export function TradingChartCanvas({
                 onPointerDown={(e) => {
                   if (activeTool !== "cursor") return;
                   e.stopPropagation();
+                  captureSvgPointer(e.pointerId);
                   setSelectedDrawingId(d.id);
                   setDraggingHandle({ drawingId: d.id, part: "p2" });
                 }}
@@ -1522,6 +1566,7 @@ export function TradingChartCanvas({
                 onPointerDown={(e) => {
                   if (activeTool !== "cursor") return;
                   e.stopPropagation();
+                  captureSvgPointer(e.pointerId);
                   setSelectedDrawingId(d.id);
                   setDraggingHandle({ drawingId: d.id, part: "p3" });
                 }}
@@ -1582,6 +1627,7 @@ export function TradingChartCanvas({
                 onPointerDown={(e) => {
                   if (activeTool !== "cursor") return;
                   e.stopPropagation();
+                  captureSvgPointer(e.pointerId);
                   setSelectedDrawingId(d.id);
                   setDraggingHandle({ drawingId: d.id, part: "p1" });
                 }}
@@ -1597,6 +1643,7 @@ export function TradingChartCanvas({
                 onPointerDown={(e) => {
                   if (activeTool !== "cursor") return;
                   e.stopPropagation();
+                  captureSvgPointer(e.pointerId);
                   setSelectedDrawingId(d.id);
                   setDraggingHandle({ drawingId: d.id, part: "p2" });
                 }}
@@ -1671,6 +1718,7 @@ export function TradingChartCanvas({
                 onPointerDown={(e) => {
                   if (activeTool !== "cursor") return;
                   e.stopPropagation();
+                  captureSvgPointer(e.pointerId);
                   setSelectedDrawingId(d.id);
                   setDraggingHandle({ drawingId: d.id, part: "p1" });
                 }}
@@ -1686,6 +1734,7 @@ export function TradingChartCanvas({
                 onPointerDown={(e) => {
                   if (activeTool !== "cursor") return;
                   e.stopPropagation();
+                  captureSvgPointer(e.pointerId);
                   setSelectedDrawingId(d.id);
                   setDraggingHandle({ drawingId: d.id, part: "p2" });
                 }}
@@ -1763,6 +1812,7 @@ export function TradingChartCanvas({
                 onPointerDown={(e) => {
                   if (activeTool !== "cursor") return;
                   e.stopPropagation();
+                  captureSvgPointer(e.pointerId);
                   setSelectedDrawingId(d.id);
                   setDraggingHandle({ drawingId: d.id, part: "p1" });
                 }}
@@ -1778,6 +1828,7 @@ export function TradingChartCanvas({
                 onPointerDown={(e) => {
                   if (activeTool !== "cursor") return;
                   e.stopPropagation();
+                  captureSvgPointer(e.pointerId);
                   setSelectedDrawingId(d.id);
                   setDraggingHandle({ drawingId: d.id, part: "p2" });
                 }}
@@ -1792,7 +1843,7 @@ export function TradingChartCanvas({
   };
 
   return (
-    <div className="flex flex-col h-full bg-[#070709] border border-white/[0.08] rounded-2xl overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col h-full bg-[#070709] border border-white/[0.08] rounded-2xl overflow-hidden">
       {/* Top Terminal Telemetry & Controls Bar */}
       <div className="px-3 py-2 border-b border-white/[0.07] bg-[#0B0B0E] flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
@@ -2031,6 +2082,7 @@ export function TradingChartCanvas({
           {/* SVG Drawing Layer */}
           {!compact && candles.length >= 2 && (
             <svg
+              ref={svgRef}
               width={canvasSize.width}
               height={canvasSize.height}
               className={`absolute inset-0 z-10 overflow-hidden ${
@@ -2041,7 +2093,7 @@ export function TradingChartCanvas({
               onPointerMove={handleOverlayPointerMove}
               onPointerDown={handleOverlayPointerDown}
               onPointerUp={handleOverlayPointerUp}
-              onPointerLeave={() => {
+              onPointerCancel={() => {
                 if (draggingHandle) setDraggingHandle(null);
               }}
             >
@@ -2216,7 +2268,18 @@ export function TradingChartCanvas({
                   </div>
                 </div>
               ) : error ? (
-                <div className="text-xs text-[#8E8E98] max-w-xs">{error}</div>
+                <div className="space-y-2.5 max-w-xs">
+                  <div className="text-xs text-[#8E8E98]">{error}</div>
+                  {onRetry && (
+                    <button
+                      type="button"
+                      onClick={onRetry}
+                      className="min-h-[32px] px-3 rounded-lg bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
               ) : (
                 <div className="text-xs text-[#71717A]">
                   No candle data available for {symbol}.

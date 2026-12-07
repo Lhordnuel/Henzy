@@ -8,13 +8,15 @@ import {
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ALPACA_CRYPTO_PAIRS } from "../services/alpaca";
 import {
   type OhlcCandle,
   fetchCoinMarketData,
   fetchHistoricalOhlc,
+  fetchSolanaTokenPriceByMint,
   normalizeCoinId,
+  resolveCoinGeckoToken,
 } from "../services/coingecko";
 import {
   SOLANA_MEME_AND_CORE_TOKENS,
@@ -245,6 +247,7 @@ export function FullTradeChatView({
   const [chartLoading, setChartLoading] = useState(false);
   const [chartError, setChartError] = useState<string | null>(null);
   const [chartSource, setChartSource] = useState("Data by CoinGecko API");
+  const [chartRetryKey, setChartRetryKey] = useState(0);
   const [liveSpotPrice, setLiveSpotPrice] = useState<number>(0);
   const [drawingsSummary, setDrawingsSummary] = useState("");
 
@@ -339,9 +342,25 @@ export function FullTradeChatView({
     [perpMarkets, selectedAsset]
   );
 
+  const markPriceRef = useRef<number>(0);
+  markPriceRef.current = activePerpMarket?.markPrice ?? 0;
+
   useEffect(() => {
     if (activePerpMarket && activePerpMarket.markPrice > 0) {
-      setLiveSpotPrice(activePerpMarket.markPrice);
+      const mp = activePerpMarket.markPrice;
+      setLiveSpotPrice(mp);
+      setCandles((prev) => {
+        if (prev.length === 0) return prev;
+        const next = [...prev];
+        const last = next[next.length - 1];
+        next[next.length - 1] = {
+          ...last,
+          close: mp,
+          high: Math.max(last.high, mp),
+          low: Math.min(last.low, mp),
+        };
+        return next;
+      });
     }
   }, [activePerpMarket]);
 
@@ -404,6 +423,7 @@ export function FullTradeChatView({
     setJupQuote(null);
     setOrderNotice(null);
     setOrderError(null);
+    setLiveSpotPrice(0);
   }, [selectedAsset, subMode]);
 
   // Load real OHLC candles
@@ -424,8 +444,9 @@ export function FullTradeChatView({
             ? "CoinGecko OHLC + Hyperliquid Mark"
             : res.source
         );
-        if (res.candles.length > 0 && !activePerpMarket?.markPrice) {
-          setLiveSpotPrice(res.candles[res.candles.length - 1].close);
+        if (res.candles.length > 0 && !markPriceRef.current) {
+          const lastClose = res.candles[res.candles.length - 1].close;
+          setLiveSpotPrice((prev) => (prev > 0 ? prev : lastClose));
         }
       } catch {
         if (selectedAsset.mint || selectedAsset.isMeme) {
@@ -456,9 +477,9 @@ export function FullTradeChatView({
     return () => {
       cancelled = true;
     };
-  }, [selectedAsset, timeframe, activePerpMarket?.markPrice]);
+  }, [selectedAsset, timeframe, chartRetryKey]);
 
-  // Live 25s spot tick update on latest candle
+  // Immediate + 25s live spot tick update on latest candle
   useEffect(() => {
     let active = true;
     const tickSpot = async () => {
@@ -497,6 +518,7 @@ export function FullTradeChatView({
         // silent background tick fallback
       }
     };
+    void tickSpot();
     const timer = window.setInterval(tickSpot, 25_000);
     return () => {
       active = false;
@@ -576,7 +598,32 @@ export function FullTradeChatView({
       }
 
       const cgId = normalizeCoinId(q);
-      const cg = await fetchCoinMarketData([cgId]);
+      let cg = await fetchCoinMarketData([cgId]).catch(() => ({
+        coins: [],
+      }));
+      if (cg.coins.length === 0) {
+        const resolved = await resolveCoinGeckoToken(q);
+        if (resolved) {
+          cg = await fetchCoinMarketData([resolved.id]).catch(() => ({
+            coins: [],
+          }));
+          if (cg.coins.length === 0 && resolved.mint) {
+            const mintPrice = await fetchSolanaTokenPriceByMint(resolved.mint);
+            if (mintPrice && mintPrice.price > 0) {
+              setSelectedAsset({
+                symbol: resolved.symbol,
+                name: resolved.name,
+                coinId: resolved.id,
+                mint: resolved.mint,
+                isMeme: true,
+              });
+              setLiveSpotPrice(mintPrice.price);
+              setSearchInput("");
+              return;
+            }
+          }
+        }
+      }
       if (cg.coins.length > 0) {
         const c = cg.coins[0];
         const alpacaMatch = ALPACA_CRYPTO_PAIRS.find((p) => p.coinId === c.id);
@@ -598,12 +645,17 @@ export function FullTradeChatView({
     }
   };
 
+  const isAlpacaSupported = ALPACA_CRYPTO_PAIRS.some(
+    (p) => p.coinId === selectedAsset.coinId
+  );
   const effectiveVenue =
     subMode === "perps"
       ? "perp_sim"
       : subMode === "memes"
         ? "jupiter_sim"
-        : "alpaca_paper";
+        : isAlpacaSupported
+          ? "alpaca_paper"
+          : "coingecko_paper";
 
   const handleCheckAndStage = async () => {
     setChecking(true);
@@ -983,7 +1035,7 @@ export function FullTradeChatView({
           )}
 
           {/* Full TradingView-style Chart + Drawing Tools */}
-          <div className="flex-1 min-h-[340px]">
+          <div className="flex-1 min-h-[380px] flex flex-col">
             <TradingChartCanvas
               coinId={selectedAsset.coinId}
               symbol={selectedAsset.symbol}
@@ -996,6 +1048,7 @@ export function FullTradeChatView({
               entryPrice={openPos?.avg_entry_price ?? null}
               sourceLabel={chartSource}
               onDrawingsSummaryChange={setDrawingsSummary}
+              onRetry={() => setChartRetryKey((k) => k + 1)}
             />
           </div>
 
@@ -1088,7 +1141,11 @@ export function FullTradeChatView({
                     ) : (
                       <>
                         <span className="px-2.5 py-2 rounded-lg bg-black border border-white/[0.08] text-[11px] font-medium text-[#D4D4D8] whitespace-nowrap">
-                          {subMode === "memes" ? "Jupiter" : "Alpaca"}
+                          {subMode === "memes"
+                            ? "Jupiter"
+                            : isAlpacaSupported
+                              ? "Alpaca"
+                              : "CG Paper"}
                         </span>
                         <div className="grid grid-cols-2 gap-0.5 p-0.5 rounded-lg bg-black border border-white/[0.08] flex-1">
                           {(["buy", "sell"] as const).map((s) => (
@@ -1130,6 +1187,24 @@ export function FullTradeChatView({
                             }`}
                       </span>
                       <div className="flex items-center gap-2">
+                        {subMode !== "perps" &&
+                          side === "sell" &&
+                          openPos &&
+                          openPos.amount_usd > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAmountUsd(
+                                  Number(openPos.amount_usd.toFixed(2))
+                                );
+                                setMandateResult(null);
+                                setJupQuote(null);
+                              }}
+                              className="text-emerald-400 hover:text-emerald-300 font-medium"
+                            >
+                              Max
+                            </button>
+                          )}
                         {[10, 25, 50].map((pct) => (
                           <button
                             key={pct}
@@ -1267,18 +1342,28 @@ export function FullTradeChatView({
                               a.coinId === pos.coin_id &&
                               Boolean(a.isPerp) === (pos.venue === "perp_sim")
                           );
-                          if (match) {
-                            if (tradingFocus === "all") {
-                              setSubMode(
-                                match.isPerp
-                                  ? "perps"
-                                  : match.isMeme
-                                    ? "memes"
-                                    : "spot"
-                              );
-                            }
-                            setSelectedAsset(match);
+                          const isPerpPos = pos.venue === "perp_sim";
+                          const isMemePos =
+                            pos.venue === "jupiter_sim" || Boolean(pos.mint);
+                          const targetAsset: WatchlistAsset = match ?? {
+                            symbol: pos.symbol,
+                            name: pos.symbol,
+                            coinId: pos.coin_id,
+                            mint: pos.mint,
+                            isPerp: isPerpPos,
+                            isMeme: isMemePos,
+                          };
+                          if (tradingFocus === "all") {
+                            setSubMode(
+                              targetAsset.isPerp
+                                ? "perps"
+                                : targetAsset.isMeme
+                                  ? "memes"
+                                  : "spot"
+                            );
                           }
+                          setSelectedAsset(targetAsset);
+                          setDockTab("order");
                         }}
                         className="text-left flex-1 min-w-0"
                       >

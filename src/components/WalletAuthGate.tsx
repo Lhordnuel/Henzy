@@ -426,10 +426,10 @@ export function WalletAuthGate({
           )}
         </div>
 
-        {/* Step 2: Google Auth for Private Database + Local Mode fallback */}
+        {/* Step 3: Google Auth for Private Database + Local Mode fallback */}
         <div className="rounded-xl bg-black border border-white/[0.08] p-4 space-y-2.5">
           <div className="text-xs font-semibold text-white">
-            2. Create Account &amp; Sync Workspace
+            3. Create Account &amp; Sync Workspace
           </div>
           <p className="text-[11px] text-[#8E8E98] leading-relaxed">
             Sign in with Google to sync your paper trades, mandate rules, and drafts to Firebase, or open immediately in Local Paper Mode.

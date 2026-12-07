@@ -97,7 +97,12 @@ function sanitizeContentsForGemini(
       normalized.push({ role: item.role, parts: [...item.parts] });
     }
   }
-  return normalized;
+  const sanitized = normalized;
+  if (sanitized.length === 0) {
+    const lastUser = [...nonEmpty].reverse().find((c) => c.role === "user");
+    return lastUser ? [lastUser] : [];
+  }
+  return sanitized;
 }
 
 async function runSingleStreamPass(
@@ -106,7 +111,7 @@ async function runSingleStreamPass(
   options?: { systemInstruction?: string; useTools?: boolean }
 ): Promise<StreamPassResult> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 50_000);
+  const timeout = setTimeout(() => controller.abort(), 65_000);
 
   try {
     const res = await fetch("/api/gemini/stream", {

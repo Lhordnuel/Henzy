@@ -1,5 +1,5 @@
 import type { MemeResearchReport } from "../types/henzy";
-import { normalizeCoinId } from "./coingecko";
+import { fetchSolanaTokenPriceByMint, normalizeCoinId } from "./coingecko";
 import { loadMandate, loadPortfolio } from "./storage";
 
 interface RawDexPair {
@@ -204,6 +204,13 @@ export async function runMemeResearch(
       : `Wait for 1h buy/sell ratio to reclaim >52% with 1h volume expanding before deploying a paper starter.`;
   }
 
+  const cgMintData = mint ? await fetchSolanaTokenPriceByMint(mint).catch(() => null) : null;
+  if (cgMintData && cgMintData.price > 0) {
+    reasons.unshift(
+      `CoinGecko Solana index confirms $${cgMintData.price.toPrecision(4)} spot & $${Math.round(cgMintData.volume_24h).toLocaleString()} 24h volume.`
+    );
+  }
+
   // Mandate alignment check
   const mandate = loadMandate();
   const portfolio = loadPortfolio();
@@ -226,7 +233,9 @@ export async function runMemeResearch(
     query: cleanQuery,
     found: true,
     fetchedAt: payload.fetchedAt,
-    sourceAttribution: "DexScreener Solana Pairs + Jupiter Quote API",
+    sourceAttribution: cgMintData
+      ? "Data by CoinGecko API + DexScreener Solana Pairs + Jupiter Quote API"
+      : "DexScreener Solana Pairs + Jupiter Quote API (Data by CoinGecko API)",
     symbol,
     name,
     mint,

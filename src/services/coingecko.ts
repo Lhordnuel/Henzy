@@ -38,9 +38,134 @@ const TICKER_TO_ID: Record<string, string> = {
   render: "render-token",
 };
 
+const dynamicIdAliases = new Map<string, string>();
+
 export function normalizeCoinId(input: string): string {
   const clean = input.trim().toLowerCase();
-  return TICKER_TO_ID[clean] || clean;
+  return TICKER_TO_ID[clean] || dynamicIdAliases.get(clean) || clean;
+}
+
+export async function resolveCoinGeckoToken(query: string): Promise<{
+  id: string;
+  symbol: string;
+  name: string;
+  mint?: string;
+} | null> {
+  const q = query.trim();
+  if (!q) return null;
+
+  const known = TICKER_TO_ID[q.toLowerCase()] || dynamicIdAliases.get(q.toLowerCase());
+  if (known) {
+    try {
+      const mkt = await fetchCoinMarketData([known]);
+      if (mkt.coins[0]) {
+        return {
+          id: mkt.coins[0].id,
+          symbol: mkt.coins[0].symbol,
+          name: mkt.coins[0].name,
+        };
+      }
+    } catch {
+      // continue to dynamic lookup
+    }
+  }
+
+  const isSolanaMint = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(q);
+  if (isSolanaMint) {
+    try {
+      const { data } = await fetchCoinGeckoJson<{
+        id?: string;
+        symbol?: string;
+        name?: string;
+      }>(`/coins/solana/contract/${encodeURIComponent(q)}`);
+      if (data?.id) {
+        dynamicIdAliases.set(q.toLowerCase(), data.id);
+        if (data.symbol) {
+          dynamicIdAliases.set(data.symbol.toLowerCase(), data.id);
+        }
+        return {
+          id: data.id,
+          symbol: (data.symbol || q).toUpperCase(),
+          name: data.name || data.symbol || q,
+          mint: q,
+        };
+      }
+    } catch {
+      // fall through to /search
+    }
+  }
+
+  try {
+    const { data } = await fetchCoinGeckoJson<{
+      coins?: Array<{
+        id: string;
+        symbol: string;
+        name: string;
+        market_cap_rank?: number | null;
+      }>;
+    }>(`/search?query=${encodeURIComponent(q)}`);
+
+    const matches = data?.coins ?? [];
+    if (matches.length === 0) return null;
+
+    const lower = q.toLowerCase();
+    const sorted = [...matches].sort((a, b) => {
+      const exactA = a.symbol.toLowerCase() === lower || a.id.toLowerCase() === lower ? 1 : 0;
+      const exactB = b.symbol.toLowerCase() === lower || b.id.toLowerCase() === lower ? 1 : 0;
+      if (exactA !== exactB) return exactB - exactA;
+      const rankA = a.market_cap_rank ?? 999999;
+      const rankB = b.market_cap_rank ?? 999999;
+      return rankA - rankB;
+    });
+
+    const top = sorted[0];
+    dynamicIdAliases.set(lower, top.id);
+    dynamicIdAliases.set(top.symbol.toLowerCase(), top.id);
+    return {
+      id: top.id,
+      symbol: top.symbol.toUpperCase(),
+      name: top.name,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchSolanaTokenPriceByMint(mint: string): Promise<{
+  source: string;
+  price: number;
+  market_cap: number;
+  volume_24h: number;
+  change_24h: number;
+} | null> {
+  const clean = mint.trim();
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(clean)) return null;
+  try {
+    const { data } = await fetchCoinGeckoJson<
+      Record<
+        string,
+        {
+          usd?: number;
+          usd_market_cap?: number;
+          usd_24h_vol?: number;
+          usd_24h_change?: number;
+        }
+      >
+    >(
+      `/simple/token_price/solana?contract_addresses=${encodeURIComponent(clean)}&vs_currencies=usd&include_market_cap=true&include_24hr_vol=true&include_24hr_change=true`
+    );
+    const entry = data?.[clean] ?? Object.values(data ?? {})[0];
+    if (!entry || typeof entry.usd !== "number") return null;
+    return {
+      source: "Data by CoinGecko API",
+      price: entry.usd,
+      market_cap: entry.usd_market_cap ?? 0,
+      volume_24h: entry.usd_24h_vol ?? 0,
+      change_24h: entry.usd_24h_change ?? 0,
+    };
+  } catch {
+    return null;
+  }
 }
 
 interface CacheEntry<T> {
@@ -136,6 +261,28 @@ async function fetchCoinGeckoJson<T>(endpoint: string): Promise<{ data: T; fetch
 
   const task = (async (): Promise<{ data: T; fetchedAt: number; isStale: boolean }> => {
     try {
+      const proxyRes = await fetch(
+        `/api/coingecko?path=${encodeURIComponent(endpoint)}`
+      ).catch(() => null);
+
+      if (proxyRes && proxyRes.ok) {
+        const proxyPayload = (await proxyRes.json()) as {
+          data: T;
+          fetchedAt: number;
+        };
+        const entry = {
+          data: proxyPayload.data,
+          fetchedAt: proxyPayload.fetchedAt || Date.now(),
+        };
+        memoryCache.set(endpoint, entry);
+        writePersistentEndpointCache(endpoint, entry);
+        return {
+          data: entry.data,
+          fetchedAt: entry.fetchedAt,
+          isStale: Date.now() - entry.fetchedAt > STALE_THRESHOLD_MS,
+        };
+      }
+
       const apiKey = getApiKey();
       const headers: Record<string, string> = {
         Accept: "application/json",
@@ -153,27 +300,7 @@ async function fetchCoinGeckoJson<T>(endpoint: string): Promise<{ data: T; fetch
         });
       }
 
-      // If direct browser fetch failed with 400/429/403, try server-side CoinGecko cache proxy
       if (!res.ok) {
-        const proxyRes = await fetch(
-          `/api/coingecko?path=${encodeURIComponent(endpoint)}`
-        ).catch(() => null);
-
-        if (proxyRes && proxyRes.ok) {
-          const proxyPayload = (await proxyRes.json()) as {
-            data: T;
-            fetchedAt: number;
-          };
-          const entry = { data: proxyPayload.data, fetchedAt: proxyPayload.fetchedAt };
-          memoryCache.set(endpoint, entry);
-          writePersistentEndpointCache(endpoint, entry);
-          return {
-            data: entry.data,
-            fetchedAt: entry.fetchedAt,
-            isStale: Date.now() - entry.fetchedAt > STALE_THRESHOLD_MS,
-          };
-        }
-
         throw new Error(`CoinGecko API returned HTTP ${res.status}`);
       }
 
@@ -245,6 +372,37 @@ export async function fetchCoinMarketData(rawIds: string[]): Promise<{
     volume_24h: row.total_volume ?? 0,
     change_24h: row.price_change_percentage_24h ?? 0,
   }));
+
+  // Resolve long-tail queries / Solana mints that aren't in TICKER_TO_ID
+  const foundIds = new Set(coins.map((c) => c.id.toLowerCase()));
+  const unresolved = normalized.filter((id) => !foundIds.has(id.toLowerCase()));
+  if (unresolved.length > 0 && unresolved.length <= 3) {
+    const resolvedIds: string[] = [];
+    for (const raw of unresolved) {
+      const hit = await resolveCoinGeckoToken(raw).catch(() => null);
+      if (hit?.id && !foundIds.has(hit.id.toLowerCase())) {
+        resolvedIds.push(hit.id);
+      }
+    }
+    if (resolvedIds.length > 0) {
+      const extraRes = await fetchCoinGeckoJson<RawCgMarket[]>(
+        `/coins/markets?vs_currency=usd&ids=${encodeURIComponent(resolvedIds.join(","))}&price_change_percentage=24h`
+      ).catch(() => null);
+      if (extraRes?.data) {
+        for (const row of extraRes.data) {
+          coins.push({
+            id: row.id,
+            symbol: row.symbol.toUpperCase(),
+            name: row.name,
+            price: row.current_price ?? 0,
+            market_cap: row.market_cap ?? 0,
+            volume_24h: row.total_volume ?? 0,
+            change_24h: row.price_change_percentage_24h ?? 0,
+          });
+        }
+      }
+    }
+  }
 
   updateCachedPrices(coins, fetchedAtIso);
 

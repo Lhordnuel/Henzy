@@ -21,6 +21,7 @@ interface PriceChartProps {
   error?: string | null;
   entryPrice?: number | null;
   sourceLabel?: string;
+  onRetry?: () => void;
 }
 
 export function PriceChart({
@@ -35,6 +36,7 @@ export function PriceChart({
   error = null,
   entryPrice = null,
   sourceLabel = "Data by CoinGecko API",
+  onRetry,
 }: PriceChartProps) {
   const derivedCandles: OhlcCandle[] =
     candles && candles.length >= 2
@@ -63,6 +65,7 @@ export function PriceChart({
       error={error}
       entryPrice={entryPrice}
       sourceLabel={sourceLabel}
+      onRetry={onRetry}
       compact
     />
   );

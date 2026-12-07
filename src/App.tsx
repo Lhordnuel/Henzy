@@ -6,7 +6,6 @@ import {
 } from "@solana/wallet-adapter-react";
 import { WalletModalProvider } from "@solana/wallet-adapter-react-ui";
 import { SolflareWalletAdapter } from "@solana/wallet-adapter-solflare";
-import { clusterApiUrl } from "@solana/web3.js";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import {
   CandlestickChart,
@@ -714,7 +713,9 @@ function HenzyShell() {
 
 export default function App() {
   const endpoint = useMemo(
-    () => import.meta.env.VITE_SOLANA_RPC_URL || clusterApiUrl("mainnet-beta"),
+    () =>
+      import.meta.env.VITE_SOLANA_RPC_URL ||
+      "https://solana-rpc.publicnode.com",
     []
   );
   const wallets = useMemo(
