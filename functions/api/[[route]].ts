@@ -12,17 +12,20 @@ interface CFEnv {
 interface CFContext {
   request: Request;
   env: CFEnv;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 const MODEL_NAME = "gemini-4-hydrogen";
 const FALLBACK_MODEL_NAME = "gemini-3.1-flash-lite";
 const EMERGENCY_FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite";
 const FINAL_FALLBACK_MODEL_NAME = "gemini-3.5-flash";
+const EXTRA_FALLBACK_MODEL_NAME = "gemini-3.6-flash";
 const MODEL_CHAIN = [
   MODEL_NAME,
   FALLBACK_MODEL_NAME,
   EMERGENCY_FALLBACK_MODEL_NAME,
   FINAL_FALLBACK_MODEL_NAME,
+  EXTRA_FALLBACK_MODEL_NAME,
 ] as const;
 
 const modelCooldownUntil = new Map<string, number>();
@@ -44,7 +47,7 @@ function resolveGeminiKey(env: CFEnv): string | undefined {
     env.API_KEY,
   ];
   for (const val of candidates) {
-    const trimmed = val?.trim();
+    const trimmed = val?.trim().replace(/^["']|["']$/g, "");
     if (trimmed && !trimmed.startsWith("MY_")) return trimmed;
   }
   return undefined;
@@ -58,6 +61,7 @@ function getOrderedModels(preferLightPrimary?: boolean): string[] {
         EMERGENCY_FALLBACK_MODEL_NAME,
         MODEL_NAME,
         FINAL_FALLBACK_MODEL_NAME,
+        EXTRA_FALLBACK_MODEL_NAME,
       ]
     : [...MODEL_CHAIN];
   const healthy = baseOrder.filter((m) => (modelCooldownUntil.get(m) ?? 0) <= now);
@@ -66,7 +70,7 @@ function getOrderedModels(preferLightPrimary?: boolean): string[] {
 }
 
 function markModelCooldown(model: string, status: number) {
-  if (status === 429 || status === 503 || status === 504) {
+  if (status === 429 || status === 503 || status === 504 || status === 404) {
     modelCooldownUntil.set(model, Date.now() + 180_000);
   }
 }
@@ -74,7 +78,7 @@ function markModelCooldown(model: string, status: number) {
 function formatGeminiStatusError(
   status: number,
   rawBody: string
-): { message: string; status: number; transient: boolean } {
+): { message: string; status: number; transient: boolean; fatalKeyError: boolean } {
   let clean = rawBody.trim();
   try {
     const parsed = JSON.parse(clean) as { error?: { message?: string }; message?: string };
@@ -82,6 +86,10 @@ function formatGeminiStatusError(
   } catch {
     // keep raw
   }
+
+  const fatalKeyError =
+    status === 401 ||
+    /API_KEY_INVALID|API key not valid|API key expired|invalid api key/i.test(clean);
 
   const transient =
     status === 503 ||
@@ -91,12 +99,22 @@ function formatGeminiStatusError(
     status === 504 ||
     /UNAVAILABLE|high demand|RESOURCE_EXHAUSTED|overloaded|timed out/i.test(clean);
 
+  if (fatalKeyError) {
+    return {
+      message:
+        "Invalid or expired GEMINI_API_KEY on Cloudflare. Check Cloudflare Pages → Settings → Variables and Secrets and redeploy.",
+      status: status || 401,
+      transient: false,
+      fatalKeyError: true,
+    };
+  }
   if (status === 503 || status === 504 || /high demand|UNAVAILABLE|timed out/i.test(clean)) {
     return {
       message:
         "Henzy's AI model is experiencing temporary high demand right now. Please try again in a moment.",
       status: status === 504 ? 504 : 503,
       transient: true,
+      fatalKeyError: false,
     };
   }
   if (status === 429 || /RESOURCE_EXHAUSTED|rate limit|quota/i.test(clean)) {
@@ -105,12 +123,14 @@ function formatGeminiStatusError(
         "Rate limit reached on Gemini API. Please wait a few seconds and try again.",
       status: 429,
       transient: true,
+      fatalKeyError: false,
     };
   }
   return {
     message: clean || "Failed to reach Gemini API.",
     status: status || 500,
     transient,
+    fatalKeyError: false,
   };
 }
 
@@ -166,7 +186,7 @@ async function generateGeminiJsonWithFallback(
           },
           body: JSON.stringify(buildBody(model)),
         },
-        12_000
+        18_000
       );
 
       if (!res.ok) {
@@ -174,7 +194,7 @@ async function generateGeminiJsonWithFallback(
         const info = formatGeminiStatusError(res.status, text);
         markModelCooldown(model, info.status);
         lastErr = info;
-        if (!info.transient) break;
+        if (info.fatalKeyError) break;
         continue;
       }
 
@@ -235,7 +255,7 @@ function buildGeminiRestBody(params: {
   if (params.systemInstruction) {
     body.systemInstruction = { parts: [{ text: params.systemInstruction }] };
   }
-  if (params.tools) {
+  if (Array.isArray(params.tools) && params.tools.length > 0) {
     body.tools = params.tools;
   }
   if (Object.keys(generationConfig).length > 0) {
@@ -244,13 +264,17 @@ function buildGeminiRestBody(params: {
   return body;
 }
 
-async function handleGeminiStream(request: Request, env: CFEnv): Promise<Response> {
+async function handleGeminiStream(
+  request: Request,
+  env: CFEnv,
+  context: CFContext
+): Promise<Response> {
   const body = (await request.json().catch(() => ({}))) as {
     contents?: unknown;
     systemInstruction?: string;
     tools?: unknown;
   };
-  if (!Array.isArray(body.contents)) {
+  if (!Array.isArray(body.contents) || body.contents.length === 0) {
     return jsonResponse({ error: "contents array is required" }, 400);
   }
 
@@ -277,6 +301,9 @@ async function handleGeminiStream(request: Request, env: CFEnv): Promise<Respons
 
   const run = async () => {
     try {
+      // Flush initial SSE comment so Cloudflare Pages / browsers keep the stream open immediately
+      await writer.write(encoder.encode(": connected\n\n")).catch(() => {});
+
       const ordered = getOrderedModels();
       let completed = false;
       let lastErr: { message: string; status: number } = {
@@ -316,7 +343,7 @@ async function handleGeminiStream(request: Request, env: CFEnv): Promise<Respons
                 })
               ),
             },
-            12_000
+            25_000
           );
 
           if (!upstream.ok || !upstream.body) {
@@ -324,7 +351,7 @@ async function handleGeminiStream(request: Request, env: CFEnv): Promise<Respons
             const info = formatGeminiStatusError(upstream.status, errTxt);
             markModelCooldown(model, info.status);
             lastErr = info;
-            if (!info.transient) break;
+            if (info.fatalKeyError) break;
             continue;
           }
 
@@ -334,10 +361,18 @@ async function handleGeminiStream(request: Request, env: CFEnv): Promise<Respons
 
           const handleChunkJson = async (raw: string) => {
             const parsed = JSON.parse(raw) as {
+              error?: { code?: number; message?: string };
               candidates?: Array<{
                 content?: { parts?: Array<Record<string, unknown>> };
               }>;
             };
+            if (parsed.error) {
+              const info = formatGeminiStatusError(
+                parsed.error.code || 500,
+                parsed.error.message || "Gemini upstream error"
+              );
+              throw Object.assign(new Error(info.message), { status: info.status });
+            }
             const candidateParts = parsed?.candidates?.[0]?.content?.parts;
             if (!Array.isArray(candidateParts)) return;
 
@@ -378,8 +413,10 @@ async function handleGeminiStream(request: Request, env: CFEnv): Promise<Respons
                   if (dataStr && dataStr !== "[DONE]") {
                     try {
                       await handleChunkJson(dataStr);
-                    } catch {
-                      // ignore malformed partial frame
+                    } catch (chunkErr) {
+                      if ((chunkErr as { status?: number })?.status) {
+                        throw chunkErr;
+                      }
                     }
                   }
                 }
@@ -395,8 +432,10 @@ async function handleGeminiStream(request: Request, env: CFEnv): Promise<Respons
                 if (dataStr && dataStr !== "[DONE]") {
                   try {
                     await handleChunkJson(dataStr);
-                  } catch {
-                    // ignore
+                  } catch (chunkErr) {
+                    if ((chunkErr as { status?: number })?.status) {
+                      throw chunkErr;
+                    }
                   }
                 }
               }
@@ -416,6 +455,14 @@ async function handleGeminiStream(request: Request, env: CFEnv): Promise<Respons
             });
           }
 
+          if (!sentAnyOutput) {
+            lastErr = {
+              status: 503,
+              message: `Model ${model} returned an empty response.`,
+            };
+            continue;
+          }
+
           await sendEvent("done", {});
           completed = true;
           break;
@@ -428,16 +475,19 @@ async function handleGeminiStream(request: Request, env: CFEnv): Promise<Respons
             break;
           }
           const isAbort = err instanceof DOMException && err.name === "AbortError";
-          const status = isAbort ? 504 : 503;
-          markModelCooldown(model, status);
-          lastErr = {
-            status,
-            message: isAbort
+          const rawStatus =
+            (err as { status?: number })?.status || (isAbort ? 504 : 503);
+          const info = formatGeminiStatusError(
+            rawStatus,
+            isAbort
               ? "Gemini stream timed out."
               : err instanceof Error
                 ? err.message
-                : "Gemini stream error.",
-          };
+                : "Gemini stream error."
+          );
+          markModelCooldown(model, info.status);
+          lastErr = info;
+          if (info.fatalKeyError) break;
         }
       }
 
@@ -452,7 +502,11 @@ async function handleGeminiStream(request: Request, env: CFEnv): Promise<Respons
     }
   };
 
-  void run();
+  if (typeof context.waitUntil === "function") {
+    context.waitUntil(run());
+  } else {
+    void run();
+  }
 
   return new Response(readable, {
     status: 200,
@@ -683,9 +737,20 @@ async function handleSolanaWallet(url: URL, env: CFEnv): Promise<Response> {
     JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: "JUP",
     DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: "BONK",
     EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm: "WIF",
+    "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr": "POPCAT",
+    "2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv": "PENGU",
+    "9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump": "FARTCOIN",
     mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: "mSOL",
     J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: "jitoSOL",
+    bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1: "bSOL",
     "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R": "RAY",
+    HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3: "PYTH",
+    jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL: "JTO",
+    rndrizKT3MK1iimdxRdWabcF7Zg7AR5T4nud4EkHBof: "RENDER",
+    orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE: "ORCA",
+    DriFtupJYLTosbwoN8koMbEYSx54aFAVLddWsbksjwg7: "DRIFT",
+    MEW1gQWJ3nEXg2qgERiKu7FAFj79PHvQVREQUzScPP5: "MEW",
+    KMNo3nJsBXfcpJTVhZcXLW7RmTwTt4GVFE7suUBo9sS: "KMNO",
     So11111111111111111111111111111111111111112: "WSOL",
   };
 
@@ -793,20 +858,20 @@ async function handlePerpsMarkets(): Promise<Response> {
     return jsonResponse({
       markets: perpsCache.markets,
       fetchedAt: new Date(perpsCache.fetchedAt).toISOString(),
-      source: "Hyperliquid Live Perp Telemetry",
+      source: "Jupiter Perps Paper · Live Mark & Funding",
       cached: true,
     });
   }
 
-  const PERP_UNIVERSE_MAP = [
-    { hlNames: ["BTC"], base: "BTC", coinId: "bitcoin" },
+  const PERP_UNIVERSE_MAP: Array<{ hlNames: string[]; base: string; coinId: string; priceDivisor?: number }> = [
     { hlNames: ["SOL"], base: "SOL", coinId: "solana" },
-    { hlNames: ["ETH"], base: "ETH", coinId: "ethereum" },
-    { hlNames: ["SUI"], base: "SUI", coinId: "sui" },
     { hlNames: ["JUP"], base: "JUP", coinId: "jupiter-exchange-solana" },
     { hlNames: ["WIF"], base: "WIF", coinId: "dogwifcoin" },
-    { hlNames: ["DOGE"], base: "DOGE", coinId: "dogecoin" },
-    { hlNames: ["AVAX"], base: "AVAX", coinId: "avalanche-2" },
+    { hlNames: ["kBONK", "BONK"], base: "BONK", coinId: "bonk", priceDivisor: 1000 },
+    { hlNames: ["PYTH"], base: "PYTH", coinId: "pyth-network" },
+    { hlNames: ["BTC"], base: "BTC", coinId: "bitcoin" },
+    { hlNames: ["ETH"], base: "ETH", coinId: "ethereum" },
+    { hlNames: ["SUI"], base: "SUI", coinId: "sui" },
   ];
 
   try {
@@ -835,14 +900,29 @@ async function handlePerpsMarkets(): Promise<Response> {
     });
 
     const markets = PERP_UNIVERSE_MAP.map((spec) => {
-      const idx = idxByName.get(spec.hlNames[0]);
+      let idx: number | undefined;
+      let matchedName = "";
+      for (const candidate of spec.hlNames) {
+        const hit = idxByName.get(candidate.toUpperCase());
+        if (hit !== undefined) {
+          idx = hit;
+          matchedName = candidate;
+          break;
+        }
+      }
       if (idx === undefined || !ctxs[idx]) return null;
       const meta = universe[idx];
       const ctx = ctxs[idx];
-      const markPrice = Number(ctx.markPx ?? 0);
-      const prevDayPrice = Number(ctx.prevDayPx ?? markPrice);
+      const divisor =
+        spec.priceDivisor && matchedName.toLowerCase().startsWith("k")
+          ? spec.priceDivisor
+          : 1;
+      const rawMarkPrice = Number(ctx.markPx ?? 0);
+      const rawPrevDayPrice = Number(ctx.prevDayPx ?? rawMarkPrice);
+      const markPrice = rawMarkPrice / divisor;
+      const prevDayPrice = rawPrevDayPrice / divisor;
       const fundingRate1h = Number(ctx.funding ?? 0);
-      const openInterestCoins = Number(ctx.openInterest ?? 0);
+      const openInterestCoins = Number(ctx.openInterest ?? 0) * divisor;
       const change24hPct =
         prevDayPrice > 0 ? ((markPrice - prevDayPrice) / prevDayPrice) * 100 : 0;
       return {
@@ -852,12 +932,12 @@ async function handlePerpsMarkets(): Promise<Response> {
         fundingRate1h,
         fundingRate8hPct: Number((fundingRate1h * 8 * 100).toFixed(4)),
         openInterestCoins,
-        openInterestUsd: openInterestCoins * markPrice,
+        openInterestUsd: Number(ctx.openInterest ?? 0) * rawMarkPrice,
         dayVolumeUsd: Number(ctx.dayNtlVlm ?? 0),
         prevDayPrice,
         change24hPct: Number(change24hPct.toFixed(2)),
         maxLeverage: Number(meta?.maxLeverage ?? 20),
-        source: "Hyperliquid Live Perp Telemetry",
+        source: "Jupiter Perps Paper · Live Mark & Funding",
       };
     }).filter((m): m is NonNullable<typeof m> => Boolean(m && m.markPrice > 0));
 
@@ -865,7 +945,7 @@ async function handlePerpsMarkets(): Promise<Response> {
     return jsonResponse({
       markets,
       fetchedAt: new Date(now).toISOString(),
-      source: "Hyperliquid Live Perp Telemetry",
+      source: "Jupiter Perps Paper · Live Mark & Funding",
       cached: false,
     });
   } catch (err) {
@@ -898,7 +978,7 @@ export async function onRequest(context: CFContext): Promise<Response> {
   }
 
   if (pathname === "/api/gemini/stream" && request.method === "POST") {
-    return handleGeminiStream(request, env);
+    return handleGeminiStream(request, env, context);
   }
 
   if (pathname === "/api/gemini/analyze-voice" && request.method === "POST") {
@@ -1100,6 +1180,7 @@ export async function onRequest(context: CFContext): Promise<Response> {
       mandate?: unknown;
       userMemory?: unknown;
       tradingFocus?: string;
+      walletSummary?: unknown;
       isInitialGreeting?: boolean;
     };
     if (!Array.isArray(body.candidates) || body.candidates.length === 0) {
@@ -1107,12 +1188,12 @@ export async function onRequest(context: CFContext): Promise<Response> {
     }
     const focusLabel =
       body.tradingFocus === "meme"
-        ? "MEME COINS ONLY (Solana meme tokens + DexScreener/Jupiter)"
+        ? "SOLANA MEMES & LONG-TAIL TOKENS ONLY (Solana SPL tokens + CoinGecko/DexScreener/Jupiter)"
         : body.tradingFocus === "perpetual"
-          ? "PERPETUAL FUTURES ONLY (Long/Short leveraged perp contracts with funding/OI telemetry)"
+          ? "JUPITER PERPS ONLY (SOL-PERP, JUP-PERP, WIF-PERP, BONK-PERP Long/Short leveraged perp contracts)"
           : body.tradingFocus === "spot"
-            ? "SPOT MAJORS ONLY (spot crypto pairs, zero memes/leverage)"
-            : "ALL MARKETS (Spot, Perps, and Memes)";
+            ? "SOLANA CORE SPOT ONLY (SOL, JUP, RAY, PYTH, JTO spot pairs, zero memes/leverage)"
+            : "FULL SOLANA DESK (Solana SPL Tokens, Memes, and Jupiter Perps)";
     try {
       const text = await generateGeminiJsonWithFallback(
         env,
@@ -1121,16 +1202,17 @@ export async function onRequest(context: CFContext): Promise<Response> {
             model,
             contents: JSON.stringify({
               task: body.isInitialGreeting
-                ? `Open the trading session proactively by texting the user first with the sharpest mandate-compliant opportunity tailored strictly to their desk focus (${focusLabel}).`
-                : `Evaluate the live market signal below (filtered for ${focusLabel}) and decide if it warrants proactively texting the user with a concise, disciplined trade opportunity or position review.`,
+                ? `Open the Solana trading session proactively by texting the user first with the sharpest mandate-compliant opportunity or linked-wallet audit tailored strictly to their desk focus (${focusLabel}).`
+                : `Evaluate the live Solana market signal and linked wallet context below (filtered for ${focusLabel}) and decide if it warrants proactively texting the user with a concise, disciplined trade opportunity or wallet risk alert.`,
               trading_focus: body.tradingFocus || "all",
+              linked_solana_wallet: body.walletSummary ?? null,
               live_candidates: body.candidates,
               paper_portfolio: body.portfolio,
               mandate_rules: body.mandate,
               user_memory: body.userMemory,
             }),
             systemInstruction:
-              "You are Henzy — a crisp, disciplined crypto trading coach texting the user first when you spot a real market setup. Respect trading_focus strictly. Paper trading only; NEVER promise returns; NEVER invent prices; ALWAYS respect mandate_rules; include the live data attribution ('Data by CoinGecko API' or 'Hyperliquid Live Perp Telemetry') and end with 'Your call.' Keep message tight (3-5 short lines).",
+              "You are Henzy — a crisp, Solana-native crypto trading coach texting the user first when you spot a real setup or wallet risk in their linked Solana wallet. Respect trading_focus strictly. Paper trading only; NEVER promise returns; NEVER invent prices or balances; ALWAYS respect mandate_rules; include the live data attribution ('Data by CoinGecko API') and end with 'Your call.' Keep message tight (3-5 short lines).",
             responseMimeType: "application/json",
             responseSchema: {
               type: "OBJECT",

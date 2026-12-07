@@ -6,7 +6,9 @@ import {
   MessageSquare,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
+  XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ALPACA_CRYPTO_PAIRS } from "../services/alpaca";
@@ -23,7 +25,10 @@ import {
   type SolanaTokenSpec,
   fetchJupiterSwapQuote,
 } from "../services/jupiter";
-import { runMemeResearch } from "../services/memeResearch";
+import {
+  runMemeResearch,
+  runPreSwapSafetyCheck,
+} from "../services/memeResearch";
 import { PERP_CONTRACTS, fetchPerpMarkets } from "../services/perps";
 import {
   checkMandate,
@@ -39,10 +44,13 @@ import type {
   PerpMarketItem,
   PortfolioSnapshot,
   ProactiveOpportunityMeta,
+  SolanaPreSwapSafety,
+  SolanaRadarItem,
   TradingMarketFocus,
 } from "../types/henzy";
 import { ChatPanel } from "./ChatPanel";
 import type { ChartTimeframe } from "./PriceChart";
+import { SolanaRadar } from "./SolanaRadar";
 import { TradingChartCanvas } from "./TradingChartCanvas";
 
 export interface WatchlistAsset {
@@ -64,17 +72,32 @@ const SPOT_TERMINAL_WATCHLIST: WatchlistAsset[] = [
     mint: "So11111111111111111111111111111111111111112",
     alpacaPair: "SOL/USD",
   },
-  { symbol: "BTC", name: "Bitcoin", coinId: "bitcoin", alpacaPair: "BTC/USD" },
-  { symbol: "ETH", name: "Ethereum", coinId: "ethereum", alpacaPair: "ETH/USD" },
-  { symbol: "SUI", name: "Sui", coinId: "sui" },
-  { symbol: "AVAX", name: "Avalanche", coinId: "avalanche-2", alpacaPair: "AVAX/USD" },
-  { symbol: "LINK", name: "Chainlink", coinId: "chainlink", alpacaPair: "LINK/USD" },
   {
     symbol: "JUP",
     name: "Jupiter",
     coinId: "jupiter-exchange-solana",
     mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
   },
+  {
+    symbol: "RAY",
+    name: "Raydium",
+    coinId: "raydium",
+    mint: "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
+  },
+  {
+    symbol: "PYTH",
+    name: "Pyth Network",
+    coinId: "pyth-network",
+    mint: "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3",
+  },
+  {
+    symbol: "JTO",
+    name: "Jito",
+    coinId: "jito-governance-token",
+    mint: "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
+  },
+  { symbol: "BTC", name: "Bitcoin", coinId: "bitcoin", alpacaPair: "BTC/USD" },
+  { symbol: "ETH", name: "Ethereum", coinId: "ethereum", alpacaPair: "ETH/USD" },
 ];
 
 const MEME_TERMINAL_WATCHLIST: WatchlistAsset[] = [
@@ -201,7 +224,7 @@ interface FullTradeChatViewProps {
   scanningNow?: boolean;
 }
 
-type DockTab = "order" | "positions" | "research";
+type DockTab = "order" | "positions" | "research" | "radar";
 type MarketSubMode = "spot" | "perps" | "memes";
 
 function resolveSubModeFromFocus(focus: TradingMarketFocus): MarketSubMode {
@@ -264,6 +287,9 @@ export function FullTradeChatView({
   const [executing, setExecuting] = useState(false);
   const [closingKey, setClosingKey] = useState<string | null>(null);
   const [jupQuote, setJupQuote] = useState<JupiterQuoteSummary | null>(null);
+  const [safetyCheck, setSafetyCheck] = useState<SolanaPreSwapSafety | null>(
+    null
+  );
   const [mandateResult, setMandateResult] = useState<MandateCheckResult | null>(
     null
   );
@@ -421,6 +447,7 @@ export function FullTradeChatView({
   useEffect(() => {
     setMandateResult(null);
     setJupQuote(null);
+    setSafetyCheck(null);
     setOrderNotice(null);
     setOrderError(null);
     setLiveSpotPrice(0);
@@ -441,7 +468,7 @@ export function FullTradeChatView({
         setCandles(res.candles);
         setChartSource(
           selectedAsset.isPerp
-            ? "CoinGecko OHLC + Hyperliquid Mark"
+            ? "CoinGecko OHLC + Jupiter Perps Mark"
             : res.source
         );
         if (res.candles.length > 0 && !markPriceRef.current) {
@@ -530,21 +557,49 @@ export function FullTradeChatView({
     setMemeLoading(true);
     setMemeError(null);
     try {
-      const rep = await runMemeResearch(query);
+      const [rep, safety] = await Promise.all([
+        runMemeResearch(query),
+        runPreSwapSafetyCheck(query, Math.max(25, amountUsd)).catch(() => null),
+      ]);
       setMemeReport(rep);
+      if (safety) setSafetyCheck(safety);
       if (rep.found && rep.priceUsd > 0) setLiveSpotPrice(rep.priceUsd);
     } catch (err) {
       setMemeError(err instanceof Error ? err.message : "DEX research failed.");
     } finally {
       setMemeLoading(false);
     }
-  }, []);
+  }, [amountUsd]);
 
   useEffect(() => {
-    if (dockTab === "research" && selectedAsset.mint) {
+    if (dockTab === "research" && (selectedAsset.mint || selectedAsset.isMeme)) {
       void handleLoadResearch(selectedAsset.mint || selectedAsset.symbol);
     }
   }, [dockTab, selectedAsset, handleLoadResearch]);
+
+  const handleSelectRadarToken = useCallback(
+    (item: SolanaRadarItem, runSafety = false) => {
+      const isMemeCat = item.category === "meme" || item.isTrending;
+      if (tradingFocus === "all" && subMode === "perps") {
+        setSubMode(isMemeCat ? "memes" : "spot");
+      }
+      setSelectedAsset({
+        symbol: item.symbol,
+        name: item.name,
+        coinId: item.id,
+        mint: item.mint,
+        isMeme: isMemeCat,
+      });
+      if (item.priceUsd > 0) setLiveSpotPrice(item.priceUsd);
+      if (runSafety) {
+        setDockTab("research");
+        void handleLoadResearch(item.mint || item.symbol);
+      } else {
+        setDockTab("order");
+      }
+    },
+    [handleLoadResearch, subMode, tradingFocus]
+  );
 
   const handleSearchToken = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -651,7 +706,7 @@ export function FullTradeChatView({
   const effectiveVenue =
     subMode === "perps"
       ? "perp_sim"
-      : subMode === "memes"
+      : subMode === "memes" || (Boolean(selectedAsset.mint) && !isAlpacaSupported)
         ? "jupiter_sim"
         : isAlpacaSupported
           ? "alpaca_paper"
@@ -680,17 +735,30 @@ export function FullTradeChatView({
             )?.decimals ?? 6,
           coinGeckoId: selectedAsset.coinId,
         };
-        const quote = await fetchJupiterSwapQuote({
-          inputToken: usdc,
-          outputToken: targetSpec,
-          inAmountUi: Math.max(1, amountUsd),
-          slippageBps: 150,
-        });
+        const [quote, safety] = await Promise.all([
+          fetchJupiterSwapQuote({
+            inputToken: usdc,
+            outputToken: targetSpec,
+            inAmountUi: Math.max(1, amountUsd),
+            slippageBps: 150,
+          }),
+          runPreSwapSafetyCheck(
+            selectedAsset.mint || selectedAsset.symbol,
+            Math.max(10, amountUsd)
+          ).catch(() => null),
+        ]);
         setJupQuote(quote);
+        if (safety) setSafetyCheck(safety);
         if (quote.effectivePriceUsd > 0) {
           spotOverride = quote.effectivePriceUsd;
           setLiveSpotPrice(quote.effectivePriceUsd);
         }
+      } else if (selectedAsset.mint && selectedAsset.symbol !== "SOL") {
+        const safety = await runPreSwapSafetyCheck(
+          selectedAsset.mint,
+          Math.max(10, amountUsd)
+        ).catch(() => null);
+        if (safety) setSafetyCheck(safety);
       }
 
       const check = await checkMandate(
@@ -838,23 +906,25 @@ export function FullTradeChatView({
         : liveSpotPrice * (1 + 0.9 / perpLeverage)
       : 0;
 
-  const dockTabs: Array<{ id: DockTab; label: string }> =
-    subMode === "memes"
-      ? [
-          { id: "order", label: "Paper Order" },
-          {
-            id: "positions",
-            label: `Positions (${portfolioSnap?.positions.length ?? 0})`,
-          },
-          { id: "research", label: "DEX Scan" },
-        ]
-      : [
-          { id: "order", label: subMode === "perps" ? "Perp Ticket" : "Paper Order" },
-          {
-            id: "positions",
-            label: `Positions (${portfolioSnap?.positions.length ?? 0})`,
-          },
-        ];
+  const dockTabs: Array<{ id: DockTab; label: string }> = [
+    {
+      id: "order",
+      label:
+        subMode === "perps"
+          ? "Jupiter Perp"
+          : effectiveVenue === "jupiter_sim"
+            ? "Jupiter Paper"
+            : "Paper Order",
+    },
+    {
+      id: "positions",
+      label: `Positions (${portfolioSnap?.positions.length ?? 0})`,
+    },
+    ...(subMode === "memes" || Boolean(selectedAsset.mint)
+      ? [{ id: "research" as const, label: "Safety Scan" }]
+      : []),
+    { id: "radar", label: "Solana Radar" },
+  ];
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-black overflow-hidden">
@@ -911,8 +981,8 @@ export function FullTradeChatView({
                 <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0B0E] border border-white/[0.1] shrink-0">
                   {(
                     [
-                      { id: "spot", label: "Spot" },
-                      { id: "perps", label: "Perps" },
+                      { id: "spot", label: "Solana SPL" },
+                      { id: "perps", label: "Jupiter Perps" },
                       { id: "memes", label: "Memes" },
                     ] as const
                   ).map((m) => (
@@ -920,7 +990,7 @@ export function FullTradeChatView({
                       key={m.id}
                       type="button"
                       onClick={() => setSubMode(m.id)}
-                      className={`min-h-[28px] px-2 rounded-md text-[11px] font-medium transition-colors ${
+                      className={`min-h-[28px] px-2 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
                         subMode === m.id
                           ? "bg-[#F4F4F5] text-black font-semibold"
                           : "text-[#8E8E98] hover:text-white"
@@ -963,10 +1033,10 @@ export function FullTradeChatView({
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder={
                   subMode === "perps"
-                    ? "BTC-PERP, SOL..."
+                    ? "SOL-PERP, JUP-PERP..."
                     : subMode === "memes"
-                      ? "BONK or mint..."
-                      : "SOL, BTC, SUI..."
+                      ? "BONK or Solana mint..."
+                      : "SOL, JUP, RAY or mint..."
                 }
                 className="flex-1 sm:w-40 min-h-[34px] px-3 rounded-lg bg-[#0B0B0E] border border-white/[0.1] text-xs text-white placeholder:text-[#71717A] focus:outline-none focus:border-white/35"
               />
@@ -1029,7 +1099,7 @@ export function FullTradeChatView({
                 </span>
               </div>
               <span className="text-[11px] text-[#71717A]">
-                Hyperliquid Live Perp Telemetry
+                Jupiter Perps Paper · Live Mark &amp; Funding
               </span>
             </div>
           )}
@@ -1141,11 +1211,11 @@ export function FullTradeChatView({
                     ) : (
                       <>
                         <span className="px-2.5 py-2 rounded-lg bg-black border border-white/[0.08] text-[11px] font-medium text-[#D4D4D8] whitespace-nowrap">
-                          {subMode === "memes"
+                          {effectiveVenue === "jupiter_sim"
                             ? "Jupiter"
                             : isAlpacaSupported
                               ? "Alpaca"
-                              : "CG Paper"}
+                              : "CG Solana"}
                         </span>
                         <div className="grid grid-cols-2 gap-0.5 p-0.5 rounded-lg bg-black border border-white/[0.08] flex-1">
                           {(["buy", "sell"] as const).map((s) => (
@@ -1266,14 +1336,55 @@ export function FullTradeChatView({
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
                         )}
                         <span>
-                          {subMode === "memes"
-                            ? "Quote & Check Mandate"
+                          {effectiveVenue === "jupiter_sim"
+                            ? "Safety, Quote & Mandate"
                             : "Check Mandate & Stage"}
                         </span>
                       </button>
                     )}
                   </div>
                 </div>
+
+                {safetyCheck && (
+                  <div
+                    className={`rounded-xl px-3 py-2 border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                      safetyCheck.verdict === "SAFE"
+                        ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-100"
+                        : safetyCheck.verdict === "CAUTION"
+                          ? "bg-amber-500/10 border-amber-500/30 text-amber-100"
+                          : "bg-red-500/10 border-red-500/30 text-red-200"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      {safetyCheck.verdict === "SAFE" ? (
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : safetyCheck.verdict === "CAUTION" ? (
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      ) : (
+                        <XCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                      )}
+                      <span>{safetyCheck.verdictLabel}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#D4D4D8]">
+                      {safetyCheck.checks.slice(0, 4).map((c) => (
+                        <span key={c.label}>
+                          {c.label}:{" "}
+                          <strong
+                            className={
+                              c.status === "pass"
+                                ? "text-emerald-400"
+                                : c.status === "warn"
+                                  ? "text-amber-300"
+                                  : "text-red-400"
+                            }
+                          >
+                            {c.status.toUpperCase()}
+                          </strong>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {mandateResult && (
                   <div
@@ -1434,12 +1545,12 @@ export function FullTradeChatView({
               </div>
             )}
 
-            {dockTab === "research" && subMode === "memes" && (
+            {dockTab === "research" && (
               <div className="text-xs">
                 {memeLoading ? (
                   <div className="flex items-center gap-2 text-[#8E8E98] py-2">
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
-                    <span>Scanning DexScreener &amp; Jupiter...</span>
+                    <span>Running CoinGecko + DexScreener + Jupiter safety scan...</span>
                   </div>
                 ) : memeError ? (
                   <div className="text-red-300">{memeError}</div>
@@ -1490,6 +1601,14 @@ export function FullTradeChatView({
                   )
                 )}
               </div>
+            )}
+
+            {dockTab === "radar" && (
+              <SolanaRadar
+                compact
+                onSelectToken={(item) => handleSelectRadarToken(item, false)}
+                onSafetyCheckToken={(item) => handleSelectRadarToken(item, true)}
+              />
             )}
           </div>
         </div>

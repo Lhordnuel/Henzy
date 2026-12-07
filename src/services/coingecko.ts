@@ -1,4 +1,4 @@
-import type { CoinMarketItem } from "../types/henzy";
+import type { CoinMarketItem, SolanaRadarItem } from "../types/henzy";
 
 const COINGECKO_BASE = "https://api.coingecko.com/api/v3";
 const PRICE_CACHE_KEY = "henzy_price_cache_v1";
@@ -36,6 +36,17 @@ const TICKER_TO_ID: Record<string, string> = {
   jto: "jito-governance-token",
   rndr: "render-token",
   render: "render-token",
+  popcat: "popcat",
+  pengu: "pudgy-penguins",
+  fartcoin: "fartcoin",
+  msol: "msol",
+  jitosol: "jito-staked-sol",
+  bsol: "blazestake-staked-sol",
+  orca: "orca",
+  drift: "drift-protocol",
+  mew: "cat-in-a-dogs-world",
+  kmno: "kamino",
+  hnt: "helium",
 };
 
 const dynamicIdAliases = new Map<string, string>();
@@ -166,6 +177,218 @@ export async function fetchSolanaTokenPriceByMint(mint: string): Promise<{
   } catch {
     return null;
   }
+}
+
+export async function fetchSolanaTokensBatchPrices(mints: string[]): Promise<{
+  source: string;
+  fetched_at: string;
+  pricesByMint: Record<
+    string,
+    {
+      priceUsd: number;
+      marketCapUsd: number;
+      volume24hUsd: number;
+      change24hPct: number;
+    }
+  >;
+}> {
+  const validMints = Array.from(
+    new Set(
+      mints
+        .map((m) => m.trim())
+        .filter((m) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(m))
+    )
+  ).slice(0, 25);
+
+  if (validMints.length === 0) {
+    return {
+      source: "Data by CoinGecko API",
+      fetched_at: new Date().toISOString(),
+      pricesByMint: {},
+    };
+  }
+
+  try {
+    const { data, fetchedAt } = await fetchCoinGeckoJson<
+      Record<
+        string,
+        {
+          usd?: number;
+          usd_market_cap?: number;
+          usd_24h_vol?: number;
+          usd_24h_change?: number;
+        }
+      >
+    >(
+      `/simple/token_price/solana?contract_addresses=${encodeURIComponent(validMints.join(","))}&vs_currencies=usd&include_market_cap=true&include_24hr_vol=true&include_24hr_change=true`
+    );
+
+    const pricesByMint: Record<
+      string,
+      {
+        priceUsd: number;
+        marketCapUsd: number;
+        volume24hUsd: number;
+        change24hPct: number;
+      }
+    > = {};
+
+    const lowerLookup = new Map<string, string>();
+    for (const m of validMints) lowerLookup.set(m.toLowerCase(), m);
+
+    for (const [k, v] of Object.entries(data ?? {})) {
+      if (!v || typeof v.usd !== "number") continue;
+      const canonical = lowerLookup.get(k.toLowerCase()) || k;
+      pricesByMint[canonical] = {
+        priceUsd: v.usd,
+        marketCapUsd: v.usd_market_cap ?? 0,
+        volume24hUsd: v.usd_24h_vol ?? 0,
+        change24hPct: v.usd_24h_change ?? 0,
+      };
+    }
+
+    return {
+      source: "Data by CoinGecko API",
+      fetched_at: new Date(fetchedAt).toISOString(),
+      pricesByMint,
+    };
+  } catch {
+    return {
+      source: "Data by CoinGecko API",
+      fetched_at: new Date().toISOString(),
+      pricesByMint: {},
+    };
+  }
+}
+
+export async function fetchSolanaRadarData(): Promise<{
+  source: string;
+  fetched_at: string;
+  items: SolanaRadarItem[];
+}> {
+  const CORE_SOLANA_IDS = [
+    "solana",
+    "jupiter-exchange-solana",
+    "bonk",
+    "dogwifcoin",
+    "popcat",
+    "pudgy-penguins",
+    "fartcoin",
+    "raydium",
+    "pyth-network",
+    "jito-governance-token",
+    "orca",
+    "drift-protocol",
+  ];
+  const MEME_IDS = new Set([
+    "bonk",
+    "dogwifcoin",
+    "popcat",
+    "pudgy-penguins",
+    "fartcoin",
+    "cat-in-a-dogs-world",
+  ]);
+
+  interface RawCgMarket {
+    id: string;
+    symbol: string;
+    name: string;
+    current_price: number;
+    market_cap: number;
+    market_cap_rank?: number | null;
+    total_volume: number;
+    price_change_percentage_24h: number | null;
+  }
+
+  const [trendingRes, solCategoryRes, coreRes] = await Promise.all([
+    fetchTrendingCoins().catch(() => null),
+    fetchCoinGeckoJson<RawCgMarket[]>(
+      `/coins/markets?vs_currency=usd&category=solana-ecosystem&order=volume_desc&per_page=15&page=1&price_change_percentage=24h`
+    ).catch(() => null),
+    fetchCoinMarketData(CORE_SOLANA_IDS).catch(() => null),
+  ]);
+
+  const byId = new Map<string, SolanaRadarItem>();
+
+  for (const row of solCategoryRes?.data ?? []) {
+    if (!row?.id || typeof row.current_price !== "number") continue;
+    byId.set(row.id, {
+      id: row.id,
+      symbol: row.symbol.toUpperCase(),
+      name: row.name,
+      priceUsd: row.current_price,
+      change24hPct: row.price_change_percentage_24h ?? 0,
+      volume24hUsd: row.total_volume ?? 0,
+      marketCapUsd: row.market_cap ?? 0,
+      marketCapRank: row.market_cap_rank ?? null,
+      category: MEME_IDS.has(row.id) ? "meme" : "solana_ecosystem",
+    });
+  }
+
+  for (const row of coreRes?.coins ?? []) {
+    if (!byId.has(row.id)) {
+      byId.set(row.id, {
+        id: row.id,
+        symbol: row.symbol.toUpperCase(),
+        name: row.name,
+        priceUsd: row.price,
+        change24hPct: row.change_24h ?? 0,
+        volume24hUsd: row.volume_24h ?? 0,
+        marketCapUsd: row.market_cap ?? 0,
+        marketCapRank: null,
+        category: MEME_IDS.has(row.id) ? "meme" : "solana_ecosystem",
+      });
+    }
+  }
+
+  const trendingCoins = trendingRes?.coins ?? [];
+  const missingTrendingIds = trendingCoins
+    .map((c) => c.id)
+    .filter((id) => !byId.has(id))
+    .slice(0, 7);
+
+  if (missingTrendingIds.length > 0) {
+    const trendingMkt = await fetchCoinMarketData(missingTrendingIds).catch(
+      () => null
+    );
+    for (const c of trendingMkt?.coins ?? []) {
+      const tMeta = trendingCoins.find((t) => t.id === c.id);
+      byId.set(c.id, {
+        id: c.id,
+        symbol: c.symbol.toUpperCase(),
+        name: c.name,
+        priceUsd: c.price,
+        change24hPct: c.change_24h ?? 0,
+        volume24hUsd: c.volume_24h ?? 0,
+        marketCapUsd: c.market_cap ?? 0,
+        marketCapRank: tMeta?.market_cap_rank ?? null,
+        category: "trending",
+        isTrending: true,
+      });
+    }
+  }
+
+  for (const t of trendingCoins) {
+    const existing = byId.get(t.id);
+    if (existing) {
+      existing.isTrending = true;
+      if (!existing.marketCapRank && t.market_cap_rank) {
+        existing.marketCapRank = t.market_cap_rank;
+      }
+    }
+  }
+
+  const items = Array.from(byId.values()).sort((a, b) => {
+    const trendScore = (b.isTrending ? 1 : 0) - (a.isTrending ? 1 : 0);
+    if (trendScore !== 0) return trendScore;
+    return b.volume24hUsd - a.volume24hUsd;
+  });
+
+  return {
+    source: "Data by CoinGecko API",
+    fetched_at: new Date().toISOString(),
+    items,
+  };
 }
 
 interface CacheEntry<T> {

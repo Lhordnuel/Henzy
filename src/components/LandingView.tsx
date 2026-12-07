@@ -47,16 +47,16 @@ export function LandingView({
             <HenzyAvatar mood="idle" size="lg" />
             <div className="inline-flex items-center gap-2 text-xs font-medium text-[#A1A1AA]">
               <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span>Mandate-bound crypto coach · Paper trading only</span>
+              <span>Solana-native coach · CoinGecko data · Paper trading only</span>
             </div>
           </div>
 
           <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight text-white leading-[1.08]">
-            Trading discipline, plus a voice that still sounds like you.
+            Solana trading discipline, backed by live onchain audits.
           </h1>
 
           <p className="text-base sm:text-lg text-[#A1A1AA] leading-relaxed max-w-xl">
-            Tell Henzy who you are and what you want to build across trading and content. Paper trade via Alpaca and Jupiter simulations, run live Solana meme research, and draft posts from your real history.
+            Link your Solana wallet for live SPL holdings &amp; rug-risk coaching, screen long-tail tokens with CoinGecko + Jupiter quotes, paper trade Solana perps, and draft content in your real voice.
           </p>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-2">
@@ -78,7 +78,7 @@ export function LandingView({
               onClick={onExistingSignIn}
               className="min-h-[50px] px-6 py-3 rounded-2xl bg-[#0B0B0E] hover:bg-white/[0.06] border border-white/[0.1] text-sm font-medium text-[#D4D4D8] transition-colors whitespace-nowrap"
             >
-              Connect wallet &amp; sign in
+              Link Solana Wallet &amp; Open Desk
             </button>
           </div>
         </motion.div>
@@ -88,21 +88,21 @@ export function LandingView({
       <footer className="relative z-10 max-w-5xl w-full mx-auto pt-6 border-t border-white/[0.08] grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs text-[#8E8E98]">
         <div>
           <span className="text-[#F4F4F5] font-medium block mb-0.5">
-            Morning Briefs &amp; CoinGecko
+            Live Solana Wallet Audit
           </span>
-          Live spot data, trending momentum, and portfolio rule checks.
+          CoinGecko-priced SOL &amp; SPL balances with concentration &amp; thin-pool alerts.
         </div>
         <div>
           <span className="text-[#F4F4F5] font-medium block mb-0.5">
-            Alpaca &amp; Jupiter Simulation
+            Jupiter Quotes &amp; Pre-Swap Safety
           </span>
-          Major spot books plus Solana DEX quotes and meme liquidity research.
+          CoinGecko + DexScreener + Jupiter swap safety checks and Solana perp paper execution.
         </div>
         <div>
           <span className="text-[#F4F4F5] font-medium block mb-0.5">
             Voice-Matched Content
           </span>
-          Post drafts modeled strictly from your past writing samples.
+          Post &amp; video script drafts modeled strictly from your past writing samples.
         </div>
       </footer>
     </div>

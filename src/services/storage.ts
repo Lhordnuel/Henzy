@@ -53,11 +53,13 @@ export const DEFAULT_MANDATE: MandateRules = {
   min_stablecoin_pct: 20,
   drawdown_alert_pct: 15,
   whitelist: [
-    "bitcoin",
-    "ethereum",
     "solana",
-    "usd-coin",
     "jupiter-exchange-solana",
+    "usd-coin",
+    "bonk",
+    "dogwifcoin",
+    "raydium",
+    "jito-governance-token",
   ],
   max_trades_per_day: 3,
 };

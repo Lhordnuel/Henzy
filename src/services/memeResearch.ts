@@ -1,5 +1,6 @@
-import type { MemeResearchReport } from "../types/henzy";
+import type { MemeResearchReport, SolanaPreSwapSafety } from "../types/henzy";
 import { fetchSolanaTokenPriceByMint, normalizeCoinId } from "./coingecko";
+import { SOLANA_MEME_AND_CORE_TOKENS, fetchJupiterSwapQuote } from "./jupiter";
 import { loadMandate, loadPortfolio } from "./storage";
 
 interface RawDexPair {
@@ -263,5 +264,177 @@ export async function runMemeResearch(
     reasons,
     riskFlags,
     mandateFitNote,
+  };
+}
+
+export async function runPreSwapSafetyCheck(
+  queryOrMint: string,
+  tradeUsd = 250
+): Promise<SolanaPreSwapSafety> {
+  const report = await runMemeResearch(queryOrMint);
+
+  if (!report.found || !report.mint) {
+    return {
+      query: queryOrMint,
+      symbol: report.symbol,
+      name: report.name,
+      mint: "",
+      verdict: "HIGH_RISK_AVOID",
+      verdictLabel: "HIGH RISK — No Active Solana Pool",
+      coingeckoVerified: false,
+      coingeckoPriceUsd: null,
+      dexPriceUsd: 0,
+      liquidityUsd: 0,
+      fdvUsd: 0,
+      fdvToLiquidityRatio: null,
+      volume24hUsd: 0,
+      pairAgeHours: null,
+      buyPressureRatio1h: 0.5,
+      jupiterImpactPct: null,
+      checks: [
+        {
+          label: "Solana Pool",
+          status: "fail",
+          detail: "No verifiable active Solana liquidity pool found.",
+        },
+        {
+          label: "CoinGecko Index",
+          status: "fail",
+          detail: "Not indexed on CoinGecko Solana contract feed.",
+        },
+      ],
+      summary: "No verifiable liquidity pool on Solana DEXs. Do not swap.",
+      mandateFitNote: report.mandateFitNote,
+      sourceAttribution: "Data by CoinGecko API + DexScreener + Jupiter API",
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  const [cgMint, jupQuote] = await Promise.all([
+    fetchSolanaTokenPriceByMint(report.mint).catch(() => null),
+    report.mint !== SOLANA_MEME_AND_CORE_TOKENS[0].mint
+      ? fetchJupiterSwapQuote({
+          inputToken: SOLANA_MEME_AND_CORE_TOKENS[0],
+          outputToken: {
+            symbol: report.symbol,
+            name: report.name,
+            mint: report.mint,
+            decimals:
+              SOLANA_MEME_AND_CORE_TOKENS.find((t) => t.mint === report.mint)
+                ?.decimals ?? 6,
+            coinGeckoId: normalizeCoinId(report.symbol),
+          },
+          inAmountUi: Math.max(10, tradeUsd),
+          slippageBps: 150,
+        }).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  const coingeckoVerified = Boolean(cgMint && cgMint.price > 0);
+  const impactPct = jupQuote?.priceImpactPct ?? report.jupiterImpact500Pct;
+  const fdvRatio =
+    report.fdvUsd > 0 && report.liquidityUsd > 0
+      ? Number((report.fdvUsd / report.liquidityUsd).toFixed(1))
+      : null;
+
+  const checks: SolanaPreSwapSafety["checks"] = [];
+
+  if (report.liquidityUsd >= 200_000) {
+    checks.push({
+      label: "Pool Liquidity",
+      status: "pass",
+      detail: `$${Math.round(report.liquidityUsd).toLocaleString()} on ${report.dexId}`,
+    });
+  } else if (report.liquidityUsd >= 40_000) {
+    checks.push({
+      label: "Pool Liquidity",
+      status: "warn",
+      detail: `$${Math.round(report.liquidityUsd).toLocaleString()} (moderate depth)`,
+    });
+  } else {
+    checks.push({
+      label: "Pool Liquidity",
+      status: "fail",
+      detail: `$${Math.round(report.liquidityUsd).toLocaleString()} — thin pool rug risk`,
+    });
+  }
+
+  checks.push({
+    label: "CoinGecko Index",
+    status: coingeckoVerified ? "pass" : "warn",
+    detail: coingeckoVerified
+      ? `Verified spot $${cgMint!.price.toPrecision(4)}`
+      : "Unindexed long-tail SPL contract",
+  });
+
+  if (impactPct !== null) {
+    checks.push({
+      label: `Jupiter Impact ($${Math.round(tradeUsd)})`,
+      status: impactPct <= 1.0 ? "pass" : impactPct <= 3.0 ? "warn" : "fail",
+      detail: `${impactPct}% estimated price impact`,
+    });
+  }
+
+  if (report.pairAgeHours !== null) {
+    checks.push({
+      label: "Pool Age",
+      status: report.pairAgeHours >= 24 ? "pass" : "warn",
+      detail:
+        report.pairAgeHours >= 24
+          ? `${Math.round(report.pairAgeHours / 24)}d active`
+          : `${report.pairAgeHours.toFixed(1)}h old (young launch)`,
+    });
+  }
+
+  if (fdvRatio !== null) {
+    checks.push({
+      label: "FDV / Liquidity",
+      status: fdvRatio <= 35 ? "pass" : fdvRatio <= 80 ? "warn" : "fail",
+      detail: `${fdvRatio}x FDV-to-liquidity`,
+    });
+  }
+
+  const failCount = checks.filter((c) => c.status === "fail").length;
+  const warnCount = checks.filter((c) => c.status === "warn").length;
+
+  let verdict: SolanaPreSwapSafety["verdict"] = "SAFE";
+  let verdictLabel = "SAFE — Liquid & CoinGecko Verified";
+  if (failCount > 0 || report.verdict === "HIGH_RISK_AVOID") {
+    verdict = "HIGH_RISK_AVOID";
+    verdictLabel = "HIGH RISK — Thin Pool / High Slippage";
+  } else if (warnCount > 0 || !coingeckoVerified || report.verdict === "WAIT_FOR_PULLBACK") {
+    verdict = "CAUTION";
+    verdictLabel = "CAUTION — Size Conservatively";
+  }
+
+  const summary =
+    verdict === "SAFE"
+      ? `${report.symbol} passes CoinGecko index, pool depth ($${Math.round(report.liquidityUsd).toLocaleString()}), and Jupiter route checks.`
+      : verdict === "CAUTION"
+        ? `${report.symbol} has ${warnCount} caution flag(s). Keep starter size strictly inside mandate limits.`
+        : `${report.symbol} triggered ${failCount} high-risk liquidity/slippage flag(s). Avoid chasing or full-sizing.`;
+
+  return {
+    query: queryOrMint,
+    symbol: report.symbol,
+    name: report.name,
+    mint: report.mint,
+    verdict,
+    verdictLabel,
+    coingeckoVerified,
+    coingeckoPriceUsd: cgMint?.price ?? null,
+    dexPriceUsd: report.priceUsd,
+    liquidityUsd: report.liquidityUsd,
+    fdvUsd: report.fdvUsd,
+    fdvToLiquidityRatio: fdvRatio,
+    volume24hUsd: report.volume24hUsd,
+    pairAgeHours: report.pairAgeHours,
+    buyPressureRatio1h: report.buyPressureRatio1h,
+    jupiterImpactPct: impactPct,
+    checks,
+    summary,
+    mandateFitNote: report.mandateFitNote,
+    sourceAttribution: "Data by CoinGecko API + DexScreener + Jupiter API",
+    checkedAt: new Date().toISOString(),
   };
 }

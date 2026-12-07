@@ -24,10 +24,10 @@ const ONBOARDING_FOCUS_CHOICES: Array<{
   id: TradingMarketFocus;
   label: string;
 }> = [
-  { id: "meme", label: "Meme Coins" },
-  { id: "perpetual", label: "Perpetuals (Futures)" },
-  { id: "spot", label: "Spot" },
-  { id: "all", label: "All Markets" },
+  { id: "meme", label: "Solana Memes & Long-Tail" },
+  { id: "perpetual", label: "Jupiter Perps" },
+  { id: "spot", label: "Solana Core Spot" },
+  { id: "all", label: "Full Solana Desk" },
 ];
 
 const ONBOARDING_FORMAT_CHOICES: Array<{
@@ -50,7 +50,7 @@ interface OnboardingChatProps {
 const INITIAL_HENZY_GREETING: ChatMessage = {
   id: "onboard_welcome",
   role: "henzy",
-  text: "I'm Henzy. Before we open your paper trading desk, tell me three things:\n\n1. Do you trade Meme Coins, Perpetuals (Futures), Spot, or All Markets?\n2. What type of content do you create (X posts, threads, short scripts, YouTube scripts, newsletter) and what angles do you cover?\n3. What risk rules matter most to you?\n\nYou can click your focus above or just reply naturally.",
+  text: "I'm Henzy, your Solana-native trading coach. Before we link your Solana wallet and open the paper desk, tell me three things:\n\n1. Do you focus on Solana Memes & Long-Tail tokens, Jupiter Perps (SOL-PERP, JUP-PERP, WIF-PERP), Solana Core Spot, or the Full Solana Desk?\n2. What content do you create (X posts, threads, short scripts, YouTube scripts, newsletter) and what angles do you cover?\n3. What risk rules matter most to you?\n\nYou can click your focus above or just reply naturally.",
   timestamp: new Date().toISOString(),
 };
 
@@ -343,7 +343,7 @@ export function OnboardingChat({
                     20-message discovery limit reached
                   </div>
                   <p className="text-xs text-[#A1A1AA] mt-0.5">
-                    Connect your Solana wallet and sign in to unlock live CoinGecko data, Alpaca &amp; Jupiter trading, and meme research.
+                    Link your Solana wallet (Phantom/Solflare or public address) to unlock live SPL holdings audits, CoinGecko safety checks, Jupiter quotes, and paper trading.
                   </p>
                 </div>
               </div>
@@ -353,7 +353,7 @@ export function OnboardingChat({
                 className="min-h-[44px] px-5 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
               >
                 <Wallet className="w-4 h-4" />
-                <span>Connect Wallet &amp; Sign Up</span>
+                <span>Link Solana Wallet &amp; Enter</span>
               </button>
             </div>
           ) : (

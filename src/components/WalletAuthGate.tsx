@@ -1,3 +1,4 @@
+import { WalletReadyState, type WalletName } from "@solana/wallet-adapter-base";
 import { useWallet } from "@solana/wallet-adapter-react";
 import { useWalletModal } from "@solana/wallet-adapter-react-ui";
 import { PublicKey } from "@solana/web3.js";
@@ -12,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { motion } from "motion/react";
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   getFirebaseAuthErrorDetails,
   signInWithGooglePopup,
@@ -37,10 +38,10 @@ const FOCUS_OPTIONS: Array<{
   label: string;
   desc: string;
 }> = [
-  { id: "meme", label: "Meme Coins", desc: "Solana DEX + Jupiter" },
-  { id: "perpetual", label: "Perpetuals", desc: "Long/Short up to 10x" },
-  { id: "spot", label: "Spot", desc: "Majors + Alpaca Paper" },
-  { id: "all", label: "All Markets", desc: "Full multi-market desk" },
+  { id: "meme", label: "Solana Memes", desc: "SPL Long-Tail + Jupiter" },
+  { id: "perpetual", label: "Jupiter Perps", desc: "SOL/JUP/WIF up to 10x" },
+  { id: "spot", label: "Solana Spot", desc: "SOL, JUP, RAY, PYTH, JTO" },
+  { id: "all", label: "Full Solana", desc: "SPL, Memes & Jupiter Perps" },
 ];
 
 const FORMAT_OPTIONS: Array<{ id: ContentFormatPreference; label: string }> = [
@@ -56,33 +57,48 @@ export function applyPresetWhitelistIfUntouched(focus: TradingMarketFocus) {
   const m = loadMandate();
   const presets = [
     DEFAULT_MANDATE.whitelist.join(","),
+    "bitcoin,ethereum,solana,usd-coin,jupiter-exchange-solana",
     "bonk,dogwifcoin,popcat,pudgy-penguins,fartcoin,jupiter-exchange-solana,solana,usd-coin",
     "bitcoin,ethereum,solana,sui,dogwifcoin,jupiter-exchange-solana,dogecoin,avalanche-2,usd-coin",
     "bitcoin,ethereum,solana,sui,avalanche-2,chainlink,jupiter-exchange-solana,usd-coin",
     "bitcoin,ethereum,solana,usd-coin,jupiter-exchange-solana,bonk,dogwifcoin,popcat,sui",
+    "solana,jupiter-exchange-solana,dogwifcoin,bonk,pyth-network,usd-coin",
+    "solana,jupiter-exchange-solana,raydium,jito-governance-token,pyth-network,usd-coin",
+    "solana,jupiter-exchange-solana,usd-coin,bonk,dogwifcoin,popcat,raydium,jito-governance-token",
   ];
   if (!presets.includes(m.whitelist.join(","))) return;
   const nextList =
     focus === "meme"
       ? ["bonk", "dogwifcoin", "popcat", "pudgy-penguins", "fartcoin", "jupiter-exchange-solana", "solana", "usd-coin"]
       : focus === "perpetual"
-        ? ["bitcoin", "ethereum", "solana", "sui", "dogwifcoin", "jupiter-exchange-solana", "dogecoin", "avalanche-2", "usd-coin"]
+        ? ["solana", "jupiter-exchange-solana", "dogwifcoin", "bonk", "pyth-network", "usd-coin"]
         : focus === "spot"
-          ? ["bitcoin", "ethereum", "solana", "sui", "avalanche-2", "chainlink", "jupiter-exchange-solana", "usd-coin"]
-          : ["bitcoin", "ethereum", "solana", "usd-coin", "jupiter-exchange-solana", "bonk", "dogwifcoin", "popcat", "sui"];
+          ? ["solana", "jupiter-exchange-solana", "raydium", "jito-governance-token", "pyth-network", "usd-coin"]
+          : ["solana", "jupiter-exchange-solana", "usd-coin", "bonk", "dogwifcoin", "popcat", "raydium", "jito-governance-token"];
   saveMandate({ ...m, whitelist: nextList });
 }
 
 interface WalletAuthGateProps {
   onClose: () => void;
   onAuthenticated: () => void;
+  required?: boolean;
 }
 
 export function WalletAuthGate({
   onClose,
   onAuthenticated,
+  required = false,
 }: WalletAuthGateProps) {
-  const { publicKey, connected, signMessage } = useWallet();
+  const {
+    wallets,
+    wallet,
+    select,
+    connect,
+    connecting,
+    publicKey,
+    connected,
+    signMessage,
+  } = useWallet();
   const { setVisible } = useWalletModal();
 
   const [onboarding, setOnboarding] = useState(() => loadOnboarding());
@@ -92,13 +108,107 @@ export function WalletAuthGate({
   const [verifyingWallet, setVerifyingWallet] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [walletNotice, setWalletNotice] = useState<string | null>(null);
   const [authDomainHint, setAuthDomainHint] = useState<{
     hostname: string;
     consoleUrl: string;
   } | null>(null);
   const [copiedDomain, setCopiedDomain] = useState(false);
+  const pendingConnectRef = useRef<WalletName | null>(null);
+  const manualInputRef = useRef<HTMLInputElement | null>(null);
+
+  const installedWallets = useMemo(
+    () =>
+      wallets.filter(
+        (w) =>
+          w.readyState === WalletReadyState.Installed ||
+          w.readyState === WalletReadyState.Loadable
+      ),
+    [wallets]
+  );
+
+  // Sync newly connected extension wallet into onboarding state
+  useEffect(() => {
+    if (connected && publicKey) {
+      const addr = publicKey.toBase58();
+      setManualAddress(addr);
+      setError(null);
+      setWalletNotice(null);
+      const current = loadOnboarding();
+      if (current.walletAddress !== addr) {
+        const next = { ...current, walletAddress: addr };
+        saveOnboarding(next);
+        setOnboarding(next);
+      } else {
+        setOnboarding((prev) =>
+          prev.walletAddress === addr ? prev : { ...prev, walletAddress: addr }
+        );
+      }
+    }
+  }, [connected, publicKey]);
+
+  // Complete explicit connect() when wallet selection updates
+  useEffect(() => {
+    const pendingName = pendingConnectRef.current;
+    if (!pendingName || !wallet || wallet.adapter.name !== pendingName) return;
+    pendingConnectRef.current = null;
+    connect().catch((err) => {
+      const msg =
+        err instanceof Error ? err.message : "Failed to connect wallet.";
+      setError(msg);
+    });
+  }, [wallet, connect]);
+
+  // Surface WalletProvider adapter errors inline instead of silently failing
+  useEffect(() => {
+    const onWalletErr = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ message?: string }>).detail;
+      if (detail?.message) {
+        setError(detail.message);
+      }
+    };
+    window.addEventListener("henzy-wallet-error", onWalletErr);
+    return () => window.removeEventListener("henzy-wallet-error", onWalletErr);
+  }, []);
+
+  const handleConnectSpecificWallet = async (walletName: WalletName) => {
+    setError(null);
+    setWalletNotice(null);
+    try {
+      if (wallet?.adapter.name === walletName) {
+        await connect();
+      } else {
+        pendingConnectRef.current = walletName;
+        select(walletName);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to connect wallet.");
+    }
+  };
+
+  const handlePrimaryConnectClick = async () => {
+    setError(null);
+    setWalletNotice(null);
+    if (installedWallets.length === 1) {
+      await handleConnectSpecificWallet(installedWallets[0].adapter.name);
+      return;
+    }
+    if (installedWallets.length > 1) {
+      setVisible(true);
+      return;
+    }
+    // No extension detected in current browser/iframe: open modal AND explain paste option
+    setVisible(true);
+    setWalletNotice(
+      "No Solana extension detected in this browser or preview iframe. If you're in a preview iframe, open the live site to connect Phantom/Solflare or paste your Solana public address below."
+    );
+    manualInputRef.current?.focus();
+  };
 
   const activeAddress = publicKey?.toBase58() || onboarding.walletAddress || "";
+  const hasValidWallet = Boolean(
+    activeAddress && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(activeAddress)
+  );
 
   const handleSelectFocus = (focus: TradingMarketFocus) => {
     const next = { ...onboarding, tradingFocus: focus };
@@ -120,7 +230,7 @@ export function WalletAuthGate({
   const handleVerifyWalletSignature = async () => {
     if (!publicKey || !signMessage) {
       setError(
-        "Connected wallet does not support message signing. You can still link a read-only address below."
+        "Connected wallet does not support message signing. Your address is still linked for read-only onchain coaching."
       );
       return;
     }
@@ -197,7 +307,33 @@ export function WalletAuthGate({
     }
   };
 
+  const ensureWalletOrWarn = (): string | null => {
+    if (hasValidWallet) return activeAddress;
+    // Also auto-accept a valid pasted manualAddress even if user didn't click Link first
+    const trimmed = manualAddress.trim();
+    if (trimmed) {
+      try {
+        const pk = new PublicKey(trimmed);
+        const addr = pk.toBase58();
+        const next = { ...onboarding, walletAddress: addr, walletVerified: false };
+        setOnboarding(next);
+        saveOnboarding(next);
+        return addr;
+      } catch {
+        setError("Enter a valid Solana Base58 wallet address or connect Phantom / Solflare first.");
+        return null;
+      }
+    }
+    setError(
+      "Link a Solana wallet (Phantom/Solflare or paste a public address) to unlock live holdings coaching."
+    );
+    return null;
+  };
+
   const handleGoogleSignIn = async () => {
+    const validAddr = ensureWalletOrWarn();
+    if (!validAddr) return;
+
     setSigningIn(true);
     setError(null);
     setAuthDomainHint(null);
@@ -205,7 +341,7 @@ export function WalletAuthGate({
       const user = await signInWithGooglePopup();
       const finalOnboarding = {
         ...onboarding,
-        walletAddress: activeAddress || onboarding.walletAddress,
+        walletAddress: validAddr,
         completed: true,
       };
       saveOnboarding(finalOnboarding);
@@ -235,9 +371,12 @@ export function WalletAuthGate({
   };
 
   const handleContinueLocalMode = () => {
+    const validAddr = ensureWalletOrWarn();
+    if (!validAddr) return;
+
     const finalOnboarding = {
       ...onboarding,
-      walletAddress: activeAddress || onboarding.walletAddress,
+      walletAddress: validAddr,
       completed: true,
     };
     saveOnboarding(finalOnboarding);
@@ -264,27 +403,29 @@ export function WalletAuthGate({
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-white tracking-tight">
-              Set Your Desk &amp; Unlock Henzy
+              Link Solana Wallet &amp; Open Desk
             </h2>
             <p className="text-xs text-[#8E8E98] mt-1 leading-relaxed">
-              Pick what markets you trade and what content you make, then sign in with Google or continue in Local Paper Mode.
+              Solana wallet connection is required so Henzy can audit your live SPL holdings, price risks via CoinGecko, and coach your paper trades.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close signup modal"
-            className="min-h-[36px] min-w-[36px] rounded-xl text-[#8E8E98] hover:text-white hover:bg-white/[0.06] flex items-center justify-center"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {!required && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close signup modal"
+              className="min-h-[36px] min-w-[36px] rounded-xl text-[#8E8E98] hover:text-white hover:bg-white/[0.06] flex items-center justify-center"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* Step 1: Trading Focus & Content Formats */}
         <div className="rounded-xl bg-black border border-white/[0.08] p-4 space-y-3.5">
           <div className="space-y-2">
             <div className="text-xs font-semibold text-white">
-              1. What do you trade?
+              1. Solana Desk Focus
             </div>
             <div className="grid grid-cols-2 gap-2">
               {FOCUS_OPTIONS.map((opt) => {
@@ -340,7 +481,7 @@ export function WalletAuthGate({
           </div>
         </div>
 
-        {/* Step 2: Solana Wallet */}
+        {/* Step 2: Solana Wallet (Required) */}
         <div className="rounded-xl bg-black border border-white/[0.08] p-4 space-y-3">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-white">
@@ -351,31 +492,93 @@ export function WalletAuthGate({
                 <ShieldCheck className="w-3.5 h-3.5" />
                 Verified
               </span>
-            ) : activeAddress ? (
-              <span className="text-[#A1A1AA]">Linked</span>
+            ) : hasValidWallet ? (
+              <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Linked ({activeAddress.slice(0, 4)}..{activeAddress.slice(-4)})
+              </span>
             ) : (
-              <span className="text-[#71717A]">Optional</span>
+              <span className="text-amber-400 font-medium">
+                Required for Live Coaching
+              </span>
             )}
           </div>
 
           {!connected || !publicKey ? (
             <div className="space-y-2.5">
-              <button
-                type="button"
-                onClick={() => setVisible(true)}
-                className="w-full min-h-[42px] px-4 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-              >
-                <Wallet className="w-4 h-4" />
-                <span>Connect Phantom / Solflare</span>
-              </button>
+              {installedWallets.length > 0 ? (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {installedWallets.slice(0, 4).map((w) => (
+                      <button
+                        key={w.adapter.name}
+                        type="button"
+                        disabled={connecting}
+                        onClick={() =>
+                          void handleConnectSpecificWallet(w.adapter.name)
+                        }
+                        className="min-h-[42px] px-3.5 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                      >
+                        {w.adapter.icon ? (
+                          <img
+                            src={w.adapter.icon}
+                            alt=""
+                            className="w-4 h-4 rounded-sm"
+                          />
+                        ) : (
+                          <Wallet className="w-4 h-4" />
+                        )}
+                        <span>
+                          {connecting && wallet?.adapter.name === w.adapter.name
+                            ? "Connecting..."
+                            : `Connect ${w.adapter.name}`}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setVisible(true)}
+                    className="w-full min-h-[34px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] font-medium text-[#D4D4D8] transition-colors"
+                  >
+                    Other Solana Wallets
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={connecting}
+                  onClick={() => void handlePrimaryConnectClick()}
+                  className="w-full min-h-[42px] px-4 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                >
+                  {connecting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Wallet className="w-4 h-4" />
+                  )}
+                  <span>
+                    {connecting ? "Connecting..." : "Connect Phantom / Solflare"}
+                  </span>
+                </button>
+              )}
+
+              {walletNotice && (
+                <p className="text-[11px] text-amber-300/90 leading-relaxed bg-amber-500/10 border border-amber-500/25 rounded-xl px-3 py-2">
+                  {walletNotice}
+                </p>
+              )}
 
               <div className="flex items-center gap-2 pt-1">
                 <input
+                  ref={manualInputRef}
                   type="text"
                   value={manualAddress}
-                  onChange={(e) => setManualAddress(e.target.value)}
-                  placeholder="Or paste Solana public address..."
-                  className="flex-1 min-h-[38px] px-3 rounded-xl bg-[#0B0B0E] border border-white/[0.1] text-xs text-white placeholder:text-[#71717A] focus:outline-none focus:border-white/35"
+                  onChange={(e) => {
+                    setManualAddress(e.target.value);
+                    setError(null);
+                  }}
+                  placeholder="Or paste any Solana public address (read-only)..."
+                  className="flex-1 min-h-[38px] px-3 rounded-xl bg-[#0B0B0E] border border-white/[0.1] text-xs font-mono text-white placeholder:text-[#71717A] focus:outline-none focus:border-white/35"
                 />
                 <button
                   type="button"
@@ -390,7 +593,7 @@ export function WalletAuthGate({
           ) : (
             <div className="space-y-2.5">
               <div className="flex items-center justify-between text-xs">
-                <span className="text-[#E4E4E7] tabular-nums">
+                <span className="text-[#E4E4E7] font-mono tabular-nums">
                   {publicKey.toBase58().slice(0, 8)}...
                   {publicKey.toBase58().slice(-6)}
                 </span>
@@ -418,7 +621,7 @@ export function WalletAuthGate({
                   <span>
                     {verifyingWallet
                       ? "Verifying Ed25519 signature..."
-                      : "Verify Wallet Signature"}
+                      : "Verify Wallet Signature (Optional)"}
                   </span>
                 </button>
               )}
@@ -429,10 +632,10 @@ export function WalletAuthGate({
         {/* Step 3: Google Auth for Private Database + Local Mode fallback */}
         <div className="rounded-xl bg-black border border-white/[0.08] p-4 space-y-2.5">
           <div className="text-xs font-semibold text-white">
-            3. Create Account &amp; Sync Workspace
+            3. Enter Paper Desk &amp; Sync
           </div>
           <p className="text-[11px] text-[#8E8E98] leading-relaxed">
-            Sign in with Google to sync your paper trades, mandate rules, and drafts to Firebase, or open immediately in Local Paper Mode.
+            Sign in with Google to sync paper trades, mandate rules, and drafts to Firebase, or continue in Local Paper Mode with your linked Solana wallet.
           </p>
           <button
             type="button"

@@ -1,3 +1,4 @@
+import { WalletError, WalletNotReadyError } from "@solana/wallet-adapter-base";
 import { PhantomWalletAdapter } from "@solana/wallet-adapter-phantom";
 import {
   ConnectionProvider,
@@ -6,6 +7,7 @@ import {
 } from "@solana/wallet-adapter-react";
 import { WalletModalProvider } from "@solana/wallet-adapter-react-ui";
 import { SolflareWalletAdapter } from "@solana/wallet-adapter-solflare";
+import { PublicKey } from "@solana/web3.js";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import {
   CandlestickChart,
@@ -44,6 +46,7 @@ import {
 } from "./services/portfolio";
 import {
   fetchSolanaWalletContext,
+  getEffectiveSolanaPublicKey,
   getLatestWalletContextSnapshot,
   setActiveSolanaPublicKey,
 } from "./services/solana";
@@ -61,6 +64,7 @@ import {
   loadVoiceProfile,
   saveChatMessages,
   saveLocalMode,
+  saveOnboarding,
   syncLocalFromFirestore,
 } from "./services/storage";
 import { learnFromConversation } from "./services/userLearning";
@@ -131,6 +135,9 @@ function HenzyWorkspace({
   const [tradingFocus, setTradingFocus] = useState<TradingMarketFocus>(
     () => loadOnboarding().tradingFocus
   );
+  const [linkedWalletAddress, setLinkedWalletAddress] = useState<string>(
+    () => loadOnboarding().walletAddress || ""
+  );
 
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
     loadChatMessages()
@@ -168,7 +175,9 @@ function HenzyWorkspace({
       setDrafts(loadDrafts());
       setAuditLog(loadAuditLog());
       setUserMemory(loadUserMemory());
-      setTradingFocus(loadOnboarding().tradingFocus);
+      const latestOnboarding = loadOnboarding();
+      setTradingFocus(latestOnboarding.tradingFocus);
+      setLinkedWalletAddress(latestOnboarding.walletAddress || "");
       const restoredMsgs = loadChatMessages();
       setMessages(restoredMsgs);
       setGeminiHistory((prev) =>
@@ -193,13 +202,22 @@ function HenzyWorkspace({
   }, [refreshPortfolioLive]);
 
   useEffect(() => {
-    setActiveSolanaPublicKey(connected && publicKey ? publicKey : null);
-    if (connected && publicKey) {
-      fetchSolanaWalletContext(publicKey).then(setWalletContext);
+    let effectivePk: PublicKey | null =
+      connected && publicKey ? publicKey : null;
+    if (!effectivePk && linkedWalletAddress) {
+      try {
+        effectivePk = new PublicKey(linkedWalletAddress);
+      } catch {
+        effectivePk = getEffectiveSolanaPublicKey();
+      }
+    }
+    setActiveSolanaPublicKey(effectivePk);
+    if (effectivePk) {
+      fetchSolanaWalletContext(effectivePk).then(setWalletContext);
     } else {
       setWalletContext(getLatestWalletContextSnapshot());
     }
-  }, [connected, publicKey]);
+  }, [connected, publicKey, linkedWalletAddress]);
 
   const handleScanOpportunity = useCallback(
     async (opts?: { force?: boolean; isInitialGreeting?: boolean }) => {
@@ -240,6 +258,19 @@ function HenzyWorkspace({
     setWorkspaceMode("full_chart");
   }, []);
 
+  const handleAuditWallet = (ctx: WalletContextData) => {
+    const topHoldings = ctx.tokens
+      .slice(0, 5)
+      .map(
+        (t) =>
+          `${t.symbol}: ${t.amount.toLocaleString(undefined, { maximumFractionDigits: 3 })} ($${(t.usdValue ?? 0).toFixed(2)}, ${t.riskLevel || "verified"})`
+      )
+      .join("; ");
+    const prompt = `Audit my linked Solana wallet (${ctx.address}): ${ctx.sol.toFixed(4)} SOL ($${(ctx.solUsdValue ?? 0).toFixed(2)}), total ~$${(ctx.totalUsdValue ?? 0).toFixed(2)}. Holdings: ${topHoldings || "SOL only"}.${ctx.riskFlags?.length ? ` Flags: ${ctx.riskFlags.join(" | ")}.` : ""} Check concentration vs my mandate and tell me what to trim or watch.`;
+    setMobilePane("chat");
+    void handleSendMessage(prompt);
+  };
+
   const handleSendMessage = async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || isSending) return;
@@ -275,6 +306,7 @@ function HenzyWorkspace({
             setStudioTab("after_report");
           else if (
             toolName === "research_meme_coin" ||
+            toolName === "audit_solana_token_safety" ||
             toolName === "simulate_jupiter_swap" ||
             toolName === "place_alpaca_paper_order" ||
             toolName === "get_perp_markets" ||
@@ -396,6 +428,20 @@ function HenzyWorkspace({
             <span>{workspaceMode === "full_chart" ? "Desk" : "Full Chart"}</span>
           </button>
 
+          <button
+            type="button"
+            onClick={onOpenAuthGate}
+            title="Manage linked Solana wallet"
+            className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0E0E12] hover:bg-white/[0.06] border border-white/[0.08] text-[#D4D4D8] text-[11px] font-mono tabular-nums whitespace-nowrap transition-colors"
+          >
+            <WalletIcon className="w-3 h-3 text-emerald-400 shrink-0" />
+            <span>
+              {walletContext.address
+                ? `${walletContext.address.slice(0, 4)}..${walletContext.address.slice(-4)}`
+                : "Link Wallet"}
+            </span>
+          </button>
+
           <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0E0E12] border border-white/[0.12] text-[#E4E4E7] text-[10px] lg:text-[11px] font-medium tracking-wide whitespace-nowrap">
             <ShieldAlert className="w-3 h-3 text-amber-400 shrink-0" />
             <span>PAPER TRADING ONLY</span>
@@ -459,6 +505,8 @@ function HenzyWorkspace({
                 onWalletRefresh={setWalletContext}
                 onPortfolioRefresh={refreshPortfolioLive}
                 refreshingPortfolio={refreshingPortfolio}
+                onAuditWallet={handleAuditWallet}
+                onOpenAuthGate={onOpenAuthGate}
               />
             </motion.div>
           )}
@@ -539,6 +587,8 @@ function HenzyWorkspace({
             onWalletRefresh={setWalletContext}
             onPortfolioRefresh={refreshPortfolioLive}
             refreshingPortfolio={refreshingPortfolio}
+            onAuditWallet={handleAuditWallet}
+            onOpenAuthGate={onOpenAuthGate}
           />
         </div>
         <div className="min-h-0">
@@ -616,12 +666,41 @@ function HenzyWorkspace({
 }
 
 function HenzyShell() {
+  const { publicKey, connected } = useWallet();
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [linkedAddress, setLinkedAddress] = useState<string>(
+    () => loadOnboarding().walletAddress || ""
+  );
+  const hasWallet = Boolean(
+    (connected && publicKey) ||
+      (linkedAddress && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(linkedAddress))
+  );
   const [view, setView] = useState<AppView>(() =>
-    loadLocalMode() ? "workspace" : "landing"
+    loadLocalMode() && Boolean(loadOnboarding().walletAddress)
+      ? "workspace"
+      : "landing"
   );
   const [showAuthGate, setShowAuthGate] = useState(false);
+
+  useEffect(() => {
+    const syncWallet = () => {
+      setLinkedAddress(loadOnboarding().walletAddress || "");
+    };
+    window.addEventListener("henzy-state-updated", syncWallet);
+    return () => window.removeEventListener("henzy-state-updated", syncWallet);
+  }, []);
+
+  useEffect(() => {
+    if (connected && publicKey) {
+      const addr = publicKey.toBase58();
+      const current = loadOnboarding();
+      if (current.walletAddress !== addr) {
+        saveOnboarding({ ...current, walletAddress: addr });
+      }
+      setLinkedAddress(addr);
+    }
+  }, [connected, publicKey]);
 
   useEffect(() => {
     void testFirestoreConnection();
@@ -641,8 +720,14 @@ function HenzyShell() {
         } catch {
           // Handled cleanly inside firestoreSync/ErrorBoundary
         }
+        const latestWallet = loadOnboarding().walletAddress || "";
+        setLinkedAddress(latestWallet);
         setView("workspace");
-        setShowAuthGate(false);
+        if (!latestWallet) {
+          setShowAuthGate(true);
+        } else {
+          setShowAuthGate(false);
+        }
       } else {
         setFirestoreActiveUser(null);
       }
@@ -660,6 +745,7 @@ function HenzyShell() {
   };
 
   const hasOnboardingHistory = loadOnboarding().messagesUsed > 0;
+  const walletGateRequired = view === "workspace" && !hasWallet;
 
   if (!authReady) {
     return (
@@ -688,7 +774,7 @@ function HenzyShell() {
         />
       )}
 
-      {view === "workspace" && (
+      {view === "workspace" && hasWallet && (
         <HenzyWorkspace
           firebaseUser={firebaseUser}
           onSignOut={handleSignOut}
@@ -697,10 +783,14 @@ function HenzyShell() {
       )}
 
       <AnimatePresence>
-        {showAuthGate && (
+        {(showAuthGate || walletGateRequired) && (
           <WalletAuthGate
-            onClose={() => setShowAuthGate(false)}
+            required={walletGateRequired}
+            onClose={() => {
+              if (!walletGateRequired) setShowAuthGate(false);
+            }}
             onAuthenticated={() => {
+              setLinkedAddress(loadOnboarding().walletAddress || "");
               setShowAuthGate(false);
               setView("workspace");
             }}
@@ -723,11 +813,31 @@ export default function App() {
     []
   );
 
+  const handleWalletError = useCallback(
+    (error: WalletError, adapter?: { name?: string }) => {
+      const walletLabel = adapter?.name || "Solana wallet";
+      const message =
+        error instanceof WalletNotReadyError
+          ? `${walletLabel} extension was not detected in this browser or preview iframe. Open on the deployed site with ${walletLabel} installed, or paste your Solana public address below.`
+          : error.message || `Failed to connect ${walletLabel}.`;
+      window.dispatchEvent(
+        new CustomEvent("henzy-wallet-error", {
+          detail: { message, walletName: walletLabel },
+        })
+      );
+    },
+    []
+  );
+
   return (
     <ErrorBoundary>
       <MotionConfig reducedMotion="user">
         <ConnectionProvider endpoint={endpoint}>
-          <WalletProvider wallets={wallets} autoConnect={false}>
+          <WalletProvider
+            wallets={wallets}
+            autoConnect
+            onError={handleWalletError}
+          >
             <WalletModalProvider>
               <HenzyShell />
             </WalletModalProvider>

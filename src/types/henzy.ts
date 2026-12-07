@@ -130,16 +130,76 @@ export interface WalletTokenBalance {
   symbol: string;
   amount: number;
   decimals: number;
+  coinId?: string;
+  name?: string;
+  priceUsd?: number;
+  usdValue?: number;
+  change24hPct?: number;
+  portfolioPct?: number;
+  liquidityUsd?: number;
+  fdvUsd?: number;
+  riskLevel?: "verified" | "caution" | "high_risk";
+  riskNote?: string;
 }
 
 export interface WalletContextData {
   connected: boolean;
   address: string | null;
   sol: number;
+  solPriceUsd?: number;
+  solUsdValue?: number;
+  solChange24hPct?: number;
+  solPortfolioPct?: number;
+  totalUsdValue?: number;
   tokens: WalletTokenBalance[];
+  riskFlags?: string[];
+  auditSummary?: string;
+  sourceAttribution?: string;
   read_only: true;
   fetched_at: string;
   note?: string;
+}
+
+export interface SolanaRadarItem {
+  id: string;
+  symbol: string;
+  name: string;
+  mint?: string;
+  priceUsd: number;
+  change24hPct: number;
+  volume24hUsd: number;
+  marketCapUsd: number;
+  marketCapRank: number | null;
+  category: "trending" | "solana_ecosystem" | "meme";
+  isTrending?: boolean;
+}
+
+export interface SolanaPreSwapSafety {
+  query: string;
+  symbol: string;
+  name: string;
+  mint: string;
+  verdict: "SAFE" | "CAUTION" | "HIGH_RISK_AVOID";
+  verdictLabel: string;
+  coingeckoVerified: boolean;
+  coingeckoPriceUsd: number | null;
+  dexPriceUsd: number;
+  liquidityUsd: number;
+  fdvUsd: number;
+  fdvToLiquidityRatio: number | null;
+  volume24hUsd: number;
+  pairAgeHours: number | null;
+  buyPressureRatio1h: number;
+  jupiterImpactPct: number | null;
+  checks: Array<{
+    label: string;
+    status: "pass" | "warn" | "fail";
+    detail: string;
+  }>;
+  summary: string;
+  mandateFitNote: string;
+  sourceAttribution: string;
+  checkedAt: string;
 }
 
 export interface VoiceProfile {

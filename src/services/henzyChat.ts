@@ -81,28 +81,105 @@ function sanitizeContentsForGemini(
     }
   }
 
-  // Merge consecutive same-role plain text turns so Gemini receives strictly alternating turns
+  // Merge consecutive same-role plain text turns so Gemini receives strictly alternating turns,
+  // and ensure functionCall / functionResponse turns are strictly paired so Gemini never 400s.
   const normalized: GeminiContent[] = [];
   for (const item of sliced) {
     const prev = normalized[normalized.length - 1];
-    const hasStructPart = item.parts.some(
-      (p) => "functionCall" in p || "functionResponse" in p
+    const hasFunctionCall = item.parts.some((p) => "functionCall" in p);
+    const hasFunctionResponse = item.parts.some((p) => "functionResponse" in p);
+    const hasStructPart = hasFunctionCall || hasFunctionResponse;
+    const prevHasFunctionCall = Boolean(
+      prev?.parts.some((p) => "functionCall" in p)
     );
-    const prevHasStructPart = prev?.parts.some(
-      (p) => "functionCall" in p || "functionResponse" in p
+    const prevHasStructPart = Boolean(
+      prev?.parts.some((p) => "functionCall" in p || "functionResponse" in p)
     );
+
+    // Drop orphaned functionResponse if not immediately preceded by model functionCall
+    if (hasFunctionResponse && (!prev || prev.role !== "model" || !prevHasFunctionCall)) {
+      continue;
+    }
+
     if (prev && prev.role === item.role && !hasStructPart && !prevHasStructPart) {
       prev.parts = [...prev.parts, ...item.parts];
     } else {
       normalized.push({ role: item.role, parts: [...item.parts] });
     }
   }
-  const sanitized = normalized;
+
+  // Drop any trailing/unpaired model functionCall turn that lacks a following user functionResponse
+  const paired: GeminiContent[] = [];
+  for (let i = 0; i < normalized.length; i++) {
+    const curr = normalized[i];
+    const hasFc = curr.role === "model" && curr.parts.some((p) => "functionCall" in p);
+    if (hasFc) {
+      const next = normalized[i + 1];
+      const nextHasFr =
+        next?.role === "user" && next.parts.some((p) => "functionResponse" in p);
+      if (!nextHasFr) continue;
+    }
+    paired.push(curr);
+  }
+
+  const sanitized = paired;
   if (sanitized.length === 0) {
-    const lastUser = [...nonEmpty].reverse().find((c) => c.role === "user");
+    const lastUser = [...nonEmpty]
+      .reverse()
+      .find(
+        (c) =>
+          c.role === "user" && !c.parts.some((p) => "functionResponse" in p)
+      );
     return lastUser ? [lastUser] : [];
   }
   return sanitized;
+}
+
+function sliceHistorySafely(
+  history: GeminiContent[],
+  maxItems = 30
+): GeminiContent[] {
+  if (history.length <= maxItems) return history;
+  let start = history.length - maxItems;
+  while (start < history.length) {
+    const item = history[start];
+    const isPlainUser =
+      item.role === "user" &&
+      !item.parts.some((p) => "functionResponse" in p);
+    if (isPlainUser) break;
+    start++;
+  }
+  return start < history.length ? history.slice(start) : history.slice(-1);
+}
+
+function extractReadableError(raw: string, status: number): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return `Gemini API request failed (${status}).`;
+  if (trimmed.startsWith("<")) {
+    return `Server returned HTML instead of API stream (${status}). Ensure Cloudflare Pages Functions (/functions/api) are deployed.`;
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      error?: string | { message?: string };
+      message?: string;
+    };
+    if (typeof parsed.error === "string" && parsed.error.trim()) {
+      return parsed.error.trim();
+    }
+    if (
+      parsed.error &&
+      typeof parsed.error === "object" &&
+      typeof parsed.error.message === "string"
+    ) {
+      return parsed.error.message.trim();
+    }
+    if (typeof parsed.message === "string" && parsed.message.trim()) {
+      return parsed.message.trim();
+    }
+  } catch {
+    // not JSON
+  }
+  return trimmed.slice(0, 300);
 }
 
 async function runSingleStreamPass(
@@ -111,7 +188,7 @@ async function runSingleStreamPass(
   options?: { systemInstruction?: string; useTools?: boolean }
 ): Promise<StreamPassResult> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 65_000);
+  const timeout = setTimeout(() => controller.abort(), 75_000);
 
   try {
     const res = await fetch("/api/gemini/stream", {
@@ -128,13 +205,26 @@ async function runSingleStreamPass(
 
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => "");
-      throw new Error(errText || `Gemini API request failed (${res.status})`);
+      throw new Error(extractReadableError(errText, res.status));
     }
 
     const contentType = res.headers.get("content-type") || "";
     if (!contentType.includes("text/event-stream")) {
+      const health = await fetch("/api/health")
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null) as { hasGeminiKey?: boolean } | null;
+      if (!health) {
+        throw new Error(
+          "API routes (/api/gemini/stream) are not reachable on this deployment. If deploying on Cloudflare, deploy as Cloudflare Pages with Build Output 'dist' so /functions/api runs."
+        );
+      }
+      if (health.hasGeminiKey === false) {
+        throw new Error(
+          "GEMINI_API_KEY is missing on the server. Add GEMINI_API_KEY in Cloudflare Pages → Settings → Variables and Secrets (Production) and redeploy."
+        );
+      }
       throw new Error(
-        "Gemini API endpoint did not return an event stream. Make sure server routes (/functions/api) and GEMINI_API_KEY are deployed."
+        "Gemini API endpoint did not return an event stream. Check server route deployment."
       );
     }
 
@@ -259,7 +349,7 @@ export async function sendHenzyMessage(
       callbacks.onToolStatus(null);
       return {
         finalText: combinedText.trim(),
-        updatedHistory: workingHistory.slice(-30),
+        updatedHistory: sliceHistorySafely(workingHistory, 30),
         toolsInvoked,
       };
     }
@@ -300,7 +390,7 @@ export async function sendHenzyMessage(
     finalText:
       combinedText.trim() ||
       "Reached tool execution limit for this turn. Please refine your request.",
-    updatedHistory: workingHistory.slice(-30),
+    updatedHistory: sliceHistorySafely(workingHistory, 30),
     toolsInvoked,
   };
 }

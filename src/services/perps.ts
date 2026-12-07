@@ -9,14 +9,14 @@ export interface PerpContractSpec {
 }
 
 export const PERP_CONTRACTS: PerpContractSpec[] = [
-  { baseSymbol: "BTC", perpSymbol: "BTC-PERP", name: "Bitcoin Perp", coinId: "bitcoin", defaultLeverage: 5 },
   { baseSymbol: "SOL", perpSymbol: "SOL-PERP", name: "Solana Perp", coinId: "solana", defaultLeverage: 5 },
-  { baseSymbol: "ETH", perpSymbol: "ETH-PERP", name: "Ethereum Perp", coinId: "ethereum", defaultLeverage: 5 },
-  { baseSymbol: "SUI", perpSymbol: "SUI-PERP", name: "Sui Perp", coinId: "sui", defaultLeverage: 3 },
   { baseSymbol: "JUP", perpSymbol: "JUP-PERP", name: "Jupiter Perp", coinId: "jupiter-exchange-solana", defaultLeverage: 3 },
   { baseSymbol: "WIF", perpSymbol: "WIF-PERP", name: "dogwifhat Perp", coinId: "dogwifcoin", defaultLeverage: 3 },
-  { baseSymbol: "DOGE", perpSymbol: "DOGE-PERP", name: "Dogecoin Perp", coinId: "dogecoin", defaultLeverage: 3 },
-  { baseSymbol: "AVAX", perpSymbol: "AVAX-PERP", name: "Avalanche Perp", coinId: "avalanche-2", defaultLeverage: 3 },
+  { baseSymbol: "BONK", perpSymbol: "BONK-PERP", name: "Bonk Perp", coinId: "bonk", defaultLeverage: 3 },
+  { baseSymbol: "PYTH", perpSymbol: "PYTH-PERP", name: "Pyth Perp", coinId: "pyth-network", defaultLeverage: 3 },
+  { baseSymbol: "BTC", perpSymbol: "BTC-PERP", name: "Bitcoin Perp", coinId: "bitcoin", defaultLeverage: 5 },
+  { baseSymbol: "ETH", perpSymbol: "ETH-PERP", name: "Ethereum Perp", coinId: "ethereum", defaultLeverage: 5 },
+  { baseSymbol: "SUI", perpSymbol: "SUI-PERP", name: "Sui Perp", coinId: "sui", defaultLeverage: 3 },
 ];
 
 let perpCache: { markets: PerpMarketItem[]; fetchedAt: number } | null = null;
@@ -31,7 +31,7 @@ export async function fetchPerpMarkets(force = false): Promise<{
     return {
       markets: perpCache.markets,
       fetchedAt: new Date(perpCache.fetchedAt).toISOString(),
-      source: "Hyperliquid Live Perp Telemetry",
+      source: "Jupiter Perps Paper · Live Mark & Funding",
     };
   }
 
@@ -41,7 +41,7 @@ export async function fetchPerpMarkets(force = false): Promise<{
       return {
         markets: perpCache.markets,
         fetchedAt: new Date(perpCache.fetchedAt).toISOString(),
-        source: "Hyperliquid Live Perp Telemetry",
+        source: "Jupiter Perps Paper · Live Mark & Funding",
       };
     }
     throw new Error(`Perp telemetry unavailable (${res.status})`);
@@ -58,6 +58,6 @@ export async function fetchPerpMarkets(force = false): Promise<{
   return {
     markets,
     fetchedAt: data.fetchedAt || new Date(now).toISOString(),
-    source: data.source || "Hyperliquid Live Perp Telemetry",
+    source: data.source || "Jupiter Perps Paper · Live Mark & Funding",
   };
 }

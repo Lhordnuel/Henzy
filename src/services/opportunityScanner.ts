@@ -7,6 +7,10 @@ import {
 import { fetchPerpMarkets } from "./perps";
 import { getLivePaperPortfolio, getTradesTodayCount } from "./portfolio";
 import {
+  fetchSolanaWalletContext,
+  getLatestWalletContextSnapshot,
+} from "./solana";
+import {
   appendAuditLog,
   loadChatMessages,
   loadMandate,
@@ -58,13 +62,13 @@ const MEME_WATCH_IDS = [
 ];
 
 const SPOT_WATCH_IDS = [
+  "solana",
+  "jupiter-exchange-solana",
+  "raydium",
+  "pyth-network",
+  "jito-governance-token",
   "bitcoin",
   "ethereum",
-  "solana",
-  "sui",
-  "avalanche-2",
-  "chainlink",
-  "jupiter-exchange-solana",
 ];
 
 let scanInFlight = false;
@@ -91,7 +95,10 @@ export async function scanAndMaybeTextFirst(options?: {
     const memory = loadUserMemory();
     const onboarding = loadOnboarding();
     const focus = onboarding.tradingFocus ?? "all";
-    const portfolioSnap = await getLivePaperPortfolio();
+    const [portfolioSnap, walletSnap] = await Promise.all([
+      getLivePaperPortfolio(),
+      fetchSolanaWalletContext().catch(() => getLatestWalletContextSnapshot()),
+    ]);
     const tradesToday = getTradesTodayCount(portfolioSnap.trades);
     const whitelistSet = new Set(mandate.whitelist.map(normalizeCoinId));
 
@@ -191,9 +198,10 @@ export async function scanAndMaybeTextFirst(options?: {
                   ...memory.favoriteAssets.map(normalizeCoinId),
                   ...mandate.whitelist.map(normalizeCoinId),
                   "solana",
-                  "bitcoin",
-                  "ethereum",
+                  "jupiter-exchange-solana",
+                  "raydium",
                   ...MEME_WATCH_IDS.slice(0, 4),
+                  "bitcoin",
                 ]
           ).filter((id) => id && id !== "usd-coin" && id !== "tether")
         )
@@ -350,6 +358,21 @@ export async function scanAndMaybeTextFirst(options?: {
             pct_of_portfolio: p.pct_of_portfolio,
           })),
         },
+        walletSummary: walletSnap.connected
+          ? {
+              address: walletSnap.address,
+              totalUsdValue: walletSnap.totalUsdValue ?? 0,
+              sol: walletSnap.sol,
+              solPortfolioPct: walletSnap.solPortfolioPct ?? 0,
+              riskFlags: walletSnap.riskFlags ?? [],
+              topHoldings: walletSnap.tokens.slice(0, 4).map((t) => ({
+                symbol: t.symbol,
+                usdValue: t.usdValue ?? 0,
+                portfolioPct: t.portfolioPct ?? 0,
+                riskLevel: t.riskLevel ?? "verified",
+              })),
+            }
+          : null,
         mandate,
         userMemory: memory,
       }),

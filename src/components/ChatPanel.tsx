@@ -29,32 +29,32 @@ interface ChatPanelProps {
 
 const FOCUS_QUICK_CHIPS: Record<TradingMarketFocus, string[]> = {
   meme: [
+    "Audit my Solana wallet",
+    "Safety check BONK",
+    "Scan trending SOL tokens",
+    "Research WIF",
     "Morning brief",
-    "Research BONK",
-    "Scan SOL memes",
-    "Check WIF pool",
-    "Draft a script",
   ],
   perpetual: [
+    "SOL-PERP setup",
+    "JUP-PERP funding & setup",
+    "Audit my Solana wallet",
     "Morning brief",
-    "BTC-PERP funding & setup",
-    "SOL-PERP Long vs Wait",
-    "Show portfolio",
     "Draft a thread",
   ],
   spot: [
-    "Morning brief",
+    "Audit my Solana wallet",
     "Should I buy SOL?",
-    "Backtest BTC 60d",
-    "Show portfolio",
+    "Safety check JUP",
+    "Morning brief",
     "Draft a post",
   ],
   all: [
+    "Audit my Solana wallet",
+    "Scan trending SOL tokens",
+    "Safety check BONK",
+    "SOL-PERP setup",
     "Morning brief",
-    "BTC-PERP setup",
-    "Research BONK",
-    "Should I buy SOL?",
-    "Draft a script",
   ],
 };
 
@@ -239,16 +239,16 @@ export function ChatPanel({
             </div>
             <p className="text-xs text-[#A1A1AA] leading-relaxed">
               {tradingFocus === "meme"
-                ? "Focused on Solana meme coins: live DexScreener liquidity/flow, Jupiter quotes, mandate sizing, and drafting scripts or posts in your voice."
+                ? "Focused on Solana meme & long-tail tokens: live wallet audit, CoinGecko + DexScreener safety checks, Jupiter quotes, and scripts in your voice."
                 : tradingFocus === "perpetual"
-                  ? "Focused on Perpetual Futures: live Hyperliquid funding, OI, Long/Short leverage sizing, liquidation checks, and creator drafts in your voice."
+                  ? "Focused on Jupiter Perps paper desk: SOL-PERP, JUP-PERP & WIF-PERP funding, OI, leverage sizing, liquidation checks, and creator drafts in your voice."
                   : tradingFocus === "spot"
-                    ? "Focused on Spot markets: disciplined CoinGecko & Alpaca Paper sizing, 7D momentum backtests, and voice-matched content drafts."
-                    : "Ask for a morning brief, pitch Spot, Perpetuals, or Solana meme trades against your mandate, or draft posts & scripts in your voice."}
+                    ? "Focused on Solana SPL spot & majors: live CoinGecko wallet audits, pre-swap safety scans, mandate sizing, and voice-matched content drafts."
+                    : "Audit your linked Solana wallet, scan trending CoinGecko Solana flow, run pre-swap safety checks, or stage paper trades & voice-matched scripts."}
             </p>
             <div className="pt-3 border-t border-white/[0.07] space-y-1.5 text-xs text-[#8E8E98]">
-              <div>• $10,000 virtual cash · 0.1% fee + 0.1% slippage</div>
-              <div>• Code-enforced mandate checks before every trade</div>
+              <div>• Live read-only Solana wallet audit + $10,000 paper desk</div>
+              <div>• CoinGecko + DexScreener + Jupiter safety checks before swaps</div>
               <div>• Live market data · Data by CoinGecko API</div>
             </div>
           </div>
