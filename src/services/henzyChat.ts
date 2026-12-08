@@ -205,6 +205,15 @@ async function runSingleStreamPass(
 
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => "");
+      if (res.status === 405) {
+        const healthRes = await fetch("/api/health").catch(() => null);
+        const healthCt = healthRes?.headers.get("content-type") || "";
+        if (!healthRes || !healthRes.ok || !healthCt.includes("application/json")) {
+          throw new Error(
+            "API endpoint returned 405 (Method Not Allowed) because this deployment is serving static files only without Cloudflare Pages Functions. Redeploy as Cloudflare Pages with build output 'dist' and root /functions enabled, and set GEMINI_API_KEY in Pages → Settings → Variables and Secrets."
+          );
+        }
+      }
       throw new Error(extractReadableError(errText, res.status));
     }
 

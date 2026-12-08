@@ -9,6 +9,7 @@ import {
   RotateCcw,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
@@ -62,12 +63,7 @@ const DRAFT_FORMAT_OPTIONS: Array<{ id: string; label: string }> = [
   { id: "alpha_call", label: "Alpha Call" },
 ];
 
-export type StudioTab =
-  | "morning_brief"
-  | "trade_desk"
-  | "after_report"
-  | "content"
-  | "audit_log";
+export type StudioTab = "trade_desk" | "briefs" | "content";
 
 interface StudioPanelProps {
   activeTab: StudioTab;
@@ -81,6 +77,7 @@ interface StudioPanelProps {
   userMemory: HenzyUserMemory;
   onTriggerPrompt: (prompt: string) => void;
   onOpenFullChart?: () => void;
+  onClose?: () => void;
 }
 
 export function StudioPanel({
@@ -95,6 +92,7 @@ export function StudioPanel({
   userMemory,
   onTriggerPrompt,
   onOpenFullChart,
+  onClose,
 }: StudioPanelProps) {
   const [postsInput, setPostsInput] = useState(pastPostsRaw);
   const [analyzingVoice, setAnalyzingVoice] = useState(false);
@@ -105,6 +103,7 @@ export function StudioPanel({
   const [loadingReport, setLoadingReport] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [showAuditLog, setShowAuditLog] = useState(false);
   const [expandedAuditId, setExpandedAuditId] = useState<string | null>(null);
 
   // Creator Angles & Interactive Post/Script Draft Studio
@@ -334,18 +333,16 @@ export function StudioPanel({
   };
 
   const tabs: Array<{ id: StudioTab; label: string }> = [
-    { id: "morning_brief", label: "Brief" },
-    { id: "trade_desk", label: "Trade" },
-    { id: "after_report", label: "Report" },
-    { id: "content", label: "Content" },
-    { id: "audit_log", label: "Audit" },
+    { id: "trade_desk", label: "Desk" },
+    { id: "briefs", label: "Briefs" },
+    { id: "content", label: "Studio" },
   ];
 
   return (
     <aside className="flex flex-col h-full bg-black lg:border-l lg:border-white/[0.08] overflow-hidden">
-      {/* Smooth Animated Segmented Tabs */}
-      <div className="px-3 py-2.5 border-b border-white/[0.07] bg-black">
-        <div className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-[#0B0B0E] border border-white/[0.08]">
+      {/* Clean 3-Tab Switcher + Drawer Close */}
+      <div className="px-3 py-2.5 border-b border-white/[0.07] bg-black flex items-center gap-2">
+        <div className="flex-1 grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#0B0B0E] border border-white/[0.08]">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -353,7 +350,7 @@ export function StudioPanel({
                 key={tab.id}
                 type="button"
                 onClick={() => onTabChange(tab.id)}
-                className="relative min-h-[38px] px-1.5 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap truncate"
+                className="relative min-h-[36px] px-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap truncate"
               >
                 {active && (
                   <motion.span
@@ -373,6 +370,16 @@ export function StudioPanel({
             );
           })}
         </div>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Solana Desk drawer"
+            className="min-h-[36px] min-w-[36px] rounded-xl bg-[#0B0B0E] hover:bg-white/[0.08] border border-white/[0.08] text-[#8E8E98] hover:text-white flex items-center justify-center transition-colors shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {/* Tab Content */}
@@ -394,9 +401,9 @@ export function StudioPanel({
               />
             )}
 
-            {/* MORNING BRIEF TAB */}
-            {activeTab === "morning_brief" && (
-              <div className="space-y-4">
+            {/* BRIEFS TAB (Morning Brief + After Report) */}
+            {activeTab === "briefs" && (
+              <div className="space-y-5">
                 {briefError && (
                   <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3.5 text-xs text-red-300">
                     {briefError}
@@ -580,12 +587,8 @@ export function StudioPanel({
                     </div>
                   </div>
                 )}
-              </div>
-            )}
-
-            {/* AFTER REPORT TAB */}
-            {activeTab === "after_report" && (
-              <div className="space-y-4">
+                {/* Divider between Morning Brief and After Report */}
+                <div className="border-t border-white/[0.08] pt-4 space-y-4">
                 {reportError && (
                   <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3.5 text-xs text-red-300">
                     {reportError}
@@ -685,6 +688,7 @@ export function StudioPanel({
                     </button>
                   </div>
                 )}
+                </div>
               </div>
             )}
 
@@ -1134,116 +1138,126 @@ export function StudioPanel({
                     ))
                   )}
                 </div>
-              </div>
-            )}
-
-            {/* AUDIT LOG TAB */}
-            {activeTab === "audit_log" && (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold text-white">
-                    Audit Log ({auditLog.length})
-                  </h3>
-                  {auditLog.length > 0 && (
+                {/* Collapsible Activity Log inside Studio */}
+                <div className="pt-2 border-t border-white/[0.08] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={clearAuditLog}
-                      className="min-h-[34px] px-2 text-xs text-[#8E8E98] hover:text-red-400 flex items-center gap-1"
+                      onClick={() => setShowAuditLog((v) => !v)}
+                      className="min-h-[34px] flex items-center gap-1.5 text-xs font-semibold text-[#D4D4D8] hover:text-white transition-colors"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Clear</span>
+                      {showAuditLog ? (
+                        <ChevronDown className="w-3.5 h-3.5 text-[#8E8E98]" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 text-[#8E8E98]" />
+                      )}
+                      <span>Activity Log ({auditLog.length})</span>
                     </button>
+                    {showAuditLog && auditLog.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={clearAuditLog}
+                        className="min-h-[30px] px-2 text-xs text-[#8E8E98] hover:text-red-400 flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Clear</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {showAuditLog && (
+                    <>
+                      {auditLog.length === 0 ? (
+                        <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 text-xs text-[#8E8E98]">
+                          Every tool call, CoinGecko fetch, wallet read, and mandate check appears here with timestamped inputs and outputs.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {auditLog.map((entry) => {
+                            const isOpen = expandedAuditId === entry.id;
+                            return (
+                              <div
+                                key={entry.id}
+                                className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-3.5 text-xs"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedAuditId(isOpen ? null : entry.id)
+                                  }
+                                  className="w-full min-h-[36px] text-left flex items-start justify-between gap-2"
+                                >
+                                  <div className="min-w-0 space-y-1">
+                                    <div className="flex items-center gap-1.5 tabular-nums text-white">
+                                      {isOpen ? (
+                                        <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[#8E8E98]" />
+                                      ) : (
+                                        <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[#8E8E98]" />
+                                      )}
+                                      <span className="font-semibold truncate">
+                                        {entry.tool_name}
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] text-[#71717A] pl-5">
+                                      {entry.data_source} ·{" "}
+                                      <span className="tabular-nums">
+                                        {new Date(
+                                          entry.timestamp
+                                        ).toLocaleTimeString()}
+                                      </span>{" "}
+                                      ·{" "}
+                                      <span className="tabular-nums">
+                                        {entry.duration_ms}ms
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  {entry.mandate_status &&
+                                    entry.mandate_status !== "N/A" && (
+                                      <span
+                                        className={`text-[11px] tabular-nums font-semibold shrink-0 ${
+                                          entry.mandate_status === "PASS"
+                                            ? "text-emerald-400"
+                                            : "text-red-400"
+                                        }`}
+                                      >
+                                        {entry.mandate_status}
+                                      </span>
+                                    )}
+                                </button>
+
+                                <p className="text-[11px] text-[#D4D4D8] mt-1.5 pl-5 leading-relaxed">
+                                  {entry.output_summary}
+                                </p>
+
+                                {isOpen && (
+                                  <div className="mt-2.5 pt-2.5 border-t border-white/[0.06] space-y-2 pl-5">
+                                    <div>
+                                      <div className="text-[10px] text-[#71717A] mb-1">
+                                        Input
+                                      </div>
+                                      <pre className="p-2.5 rounded-xl bg-black text-[10px] font-mono text-[#D4D4D8] overflow-x-auto">
+                                        {JSON.stringify(entry.input, null, 2)}
+                                      </pre>
+                                    </div>
+                                    <div>
+                                      <div className="text-[10px] text-[#71717A] mb-1">
+                                        Output
+                                      </div>
+                                      <pre className="p-2.5 rounded-xl bg-black text-[10px] font-mono text-[#D4D4D8] overflow-x-auto max-h-48">
+                                        {JSON.stringify(entry.output, null, 2)}
+                                      </pre>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
-
-                {auditLog.length === 0 ? (
-                  <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 text-xs text-[#8E8E98]">
-                    Every tool call, CoinGecko fetch, wallet read, and mandate check appears here with timestamped inputs and outputs.
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {auditLog.map((entry) => {
-                      const isOpen = expandedAuditId === entry.id;
-                      return (
-                        <div
-                          key={entry.id}
-                          className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-3.5 text-xs"
-                        >
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedAuditId(isOpen ? null : entry.id)
-                            }
-                            className="w-full min-h-[36px] text-left flex items-start justify-between gap-2"
-                          >
-                            <div className="min-w-0 space-y-1">
-                              <div className="flex items-center gap-1.5 tabular-nums text-white">
-                                {isOpen ? (
-                                  <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[#8E8E98]" />
-                                ) : (
-                                  <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[#8E8E98]" />
-                                )}
-                                <span className="font-semibold truncate">
-                                  {entry.tool_name}
-                                </span>
-                              </div>
-                              <div className="text-[11px] text-[#71717A] pl-5">
-                                {entry.data_source} ·{" "}
-                                <span className="tabular-nums tabular-nums">
-                                  {new Date(
-                                    entry.timestamp
-                                  ).toLocaleTimeString()}
-                                </span>{" "}
-                                ·{" "}
-                                <span className="tabular-nums tabular-nums">
-                                  {entry.duration_ms}ms
-                                </span>
-                              </div>
-                            </div>
-
-                            {entry.mandate_status &&
-                              entry.mandate_status !== "N/A" && (
-                                <span
-                                  className={`text-[11px] tabular-nums font-semibold shrink-0 ${
-                                    entry.mandate_status === "PASS"
-                                      ? "text-emerald-400"
-                                      : "text-red-400"
-                                  }`}
-                                >
-                                  {entry.mandate_status}
-                                </span>
-                              )}
-                          </button>
-
-                          <p className="text-[11px] text-[#D4D4D8] mt-1.5 pl-5 leading-relaxed">
-                            {entry.output_summary}
-                          </p>
-
-                          {isOpen && (
-                            <div className="mt-2.5 pt-2.5 border-t border-white/[0.06] space-y-2 pl-5">
-                              <div>
-                                <div className="text-[10px] text-[#71717A] mb-1">
-                                  Input
-                                </div>
-                                <pre className="p-2.5 rounded-xl bg-black text-[10px] font-mono text-[#D4D4D8] overflow-x-auto">
-                                  {JSON.stringify(entry.input, null, 2)}
-                                </pre>
-                              </div>
-                              <div>
-                                <div className="text-[10px] text-[#71717A] mb-1">
-                                  Output
-                                </div>
-                                <pre className="p-2.5 rounded-xl bg-black text-[10px] font-mono text-[#D4D4D8] overflow-x-auto max-h-48">
-                                  {JSON.stringify(entry.output, null, 2)}
-                                </pre>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
               </div>
             )}
           </motion.div>

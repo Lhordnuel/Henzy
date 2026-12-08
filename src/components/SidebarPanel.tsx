@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Sparkles,
   Wallet,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -47,6 +48,7 @@ interface SidebarPanelProps {
   refreshingPortfolio: boolean;
   onAuditWallet?: (ctx: WalletContextData) => void;
   onOpenAuthGate?: () => void;
+  onClose?: () => void;
 }
 
 export function SidebarPanel({
@@ -57,6 +59,7 @@ export function SidebarPanel({
   refreshingPortfolio,
   onAuditWallet,
   onOpenAuthGate,
+  onClose,
 }: SidebarPanelProps) {
   const {
     wallets,
@@ -234,6 +237,21 @@ export function SidebarPanel({
 
   return (
     <aside className="flex flex-col h-full bg-black lg:border-r lg:border-white/[0.08] overflow-y-auto">
+      {onClose && (
+        <div className="px-4 py-2.5 border-b border-white/[0.07] flex items-center justify-between gap-2 shrink-0">
+          <span className="text-xs font-semibold text-white">
+            Portfolio &amp; Mandate
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Portfolio drawer"
+            className="min-h-[32px] min-w-[32px] rounded-lg bg-[#0B0B0E] hover:bg-white/[0.08] border border-white/[0.08] text-[#8E8E98] hover:text-white flex items-center justify-center transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       <div className="p-4 space-y-4 flex-1">
         {/* Active Desk Focus Switcher */}
         <section className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-3.5 space-y-2.5">

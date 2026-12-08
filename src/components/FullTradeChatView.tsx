@@ -970,7 +970,7 @@ export function FullTradeChatView({
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_390px] xl:grid-cols-[minmax(0,1fr)_420px]">
         {/* LEFT: FULL CHART + DRAWING TOOLS + PAPER ORDER DOCK */}
         <div
-          className={`min-h-0 flex-col p-3 gap-2.5 overflow-y-auto ${
+          className={`min-h-0 flex-col p-3 gap-2.5 overflow-y-auto lg:overflow-hidden ${
             mobileFocus === "chart" ? "flex" : "hidden lg:flex"
           }`}
         >
@@ -1105,7 +1105,7 @@ export function FullTradeChatView({
           )}
 
           {/* Full TradingView-style Chart + Drawing Tools */}
-          <div className="flex-1 min-h-[380px] flex flex-col">
+          <div className="flex-1 min-h-[340px] flex flex-col">
             <TradingChartCanvas
               coinId={selectedAsset.coinId}
               symbol={selectedAsset.symbol}

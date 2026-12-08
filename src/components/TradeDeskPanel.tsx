@@ -975,6 +975,7 @@ export function TradeDeskPanel({
         entryPrice={openPos?.avg_entry_price ?? null}
         sourceLabel={chartSource}
         onRetry={() => setChartRetryKey((k) => k + 1)}
+        onOpenFullChart={onOpenFullChart}
       />
 
       {/* Open Position Context Bar if holding */}

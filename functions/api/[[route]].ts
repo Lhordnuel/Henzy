@@ -966,6 +966,17 @@ async function handlePerpsMarkets(): Promise<Response> {
 
 export async function onRequest(context: CFContext): Promise<Response> {
   const { request, env } = context;
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      },
+    });
+  }
+
   const url = new URL(request.url);
   const pathname = url.pathname.replace(/\/+$/, "") || "/";
 
@@ -1212,7 +1223,7 @@ export async function onRequest(context: CFContext): Promise<Response> {
               user_memory: body.userMemory,
             }),
             systemInstruction:
-              "You are Henzy — a crisp, Solana-native crypto trading coach texting the user first when you spot a real setup or wallet risk in their linked Solana wallet. Respect trading_focus strictly. Paper trading only; NEVER promise returns; NEVER invent prices or balances; ALWAYS respect mandate_rules; include the live data attribution ('Data by CoinGecko API') and end with 'Your call.' Keep message tight (3-5 short lines).",
+              "You are Henzy — a sharp, playful Solana trading mentor texting the user first when you spot a real market setup or wallet risk. Sound like a real mentor with personality (light wit, zero corporate stiffness), yet crisp and serious on risk math. Respect trading_focus strictly. Paper trading only; NEVER promise returns; NEVER invent prices or balances; ALWAYS respect mandate_rules; include 'Data by CoinGecko API' and end with 'Your call.' Keep message tight (3-4 short lines).",
             responseMimeType: "application/json",
             responseSchema: {
               type: "OBJECT",
@@ -1466,3 +1477,7 @@ export async function onRequest(context: CFContext): Promise<Response> {
 
   return jsonResponse({ error: `Not found: ${pathname}` }, 404);
 }
+
+export const onRequestGet = onRequest;
+export const onRequestPost = onRequest;
+export const onRequestOptions = onRequest;

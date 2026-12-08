@@ -51,12 +51,12 @@ export function LandingView({
             </div>
           </div>
 
-          <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight text-white leading-[1.08]">
-            Solana trading discipline, backed by live onchain audits.
+          <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight text-white leading-[1.08] text-balance">
+            Your Solana trading mentor, minus the noise.
           </h1>
 
           <p className="text-base sm:text-lg text-[#A1A1AA] leading-relaxed max-w-xl">
-            Link your Solana wallet for live SPL holdings &amp; rug-risk coaching, screen long-tail tokens with CoinGecko + Jupiter quotes, paper trade Solana perps, and draft content in your real voice.
+            Chat freely about setups, CoinGecko market flow, Jupiter quotes, and Solana perps. Link a Solana wallet whenever you want live SPL audits—zero setup gates.
           </p>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-2">
@@ -66,9 +66,7 @@ export function LandingView({
               className="min-h-[50px] px-7 py-3 rounded-2xl bg-[#F4F4F5] hover:bg-white text-black text-sm font-semibold flex items-center justify-center gap-2.5 active:scale-[0.99] transition-all whitespace-nowrap"
             >
               <span>
-                {hasOnboardingHistory
-                  ? "Continue talking to Henzy"
-                  : "Talk to Henzy"}
+                {hasOnboardingHistory ? "Open Henzy Chat" : "Start Chatting"}
               </span>
               <ArrowRight className="w-4 h-4" />
             </button>
@@ -78,7 +76,7 @@ export function LandingView({
               onClick={onExistingSignIn}
               className="min-h-[50px] px-6 py-3 rounded-2xl bg-[#0B0B0E] hover:bg-white/[0.06] border border-white/[0.1] text-sm font-medium text-[#D4D4D8] transition-colors whitespace-nowrap"
             >
-              Link Solana Wallet &amp; Open Desk
+              Link Wallet or Cloud Sync
             </button>
           </div>
         </motion.div>

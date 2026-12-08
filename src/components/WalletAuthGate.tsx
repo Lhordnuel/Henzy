@@ -307,9 +307,8 @@ export function WalletAuthGate({
     }
   };
 
-  const ensureWalletOrWarn = (): string | null => {
+  const resolveOptionalWalletOrError = (): string | undefined | false => {
     if (hasValidWallet) return activeAddress;
-    // Also auto-accept a valid pasted manualAddress even if user didn't click Link first
     const trimmed = manualAddress.trim();
     if (trimmed) {
       try {
@@ -320,19 +319,16 @@ export function WalletAuthGate({
         saveOnboarding(next);
         return addr;
       } catch {
-        setError("Enter a valid Solana Base58 wallet address or connect Phantom / Solflare first.");
-        return null;
+        setError("Enter a valid Solana Base58 wallet address, or clear the field to continue without a wallet.");
+        return false;
       }
     }
-    setError(
-      "Link a Solana wallet (Phantom/Solflare or paste a public address) to unlock live holdings coaching."
-    );
-    return null;
+    return undefined;
   };
 
   const handleGoogleSignIn = async () => {
-    const validAddr = ensureWalletOrWarn();
-    if (!validAddr) return;
+    const walletResult = resolveOptionalWalletOrError();
+    if (walletResult === false) return;
 
     setSigningIn(true);
     setError(null);
@@ -341,7 +337,7 @@ export function WalletAuthGate({
       const user = await signInWithGooglePopup();
       const finalOnboarding = {
         ...onboarding,
-        walletAddress: validAddr,
+        ...(walletResult ? { walletAddress: walletResult } : {}),
         completed: true,
       };
       saveOnboarding(finalOnboarding);
@@ -371,12 +367,12 @@ export function WalletAuthGate({
   };
 
   const handleContinueLocalMode = () => {
-    const validAddr = ensureWalletOrWarn();
-    if (!validAddr) return;
+    const walletResult = resolveOptionalWalletOrError();
+    if (walletResult === false) return;
 
     const finalOnboarding = {
       ...onboarding,
-      walletAddress: validAddr,
+      ...(walletResult ? { walletAddress: walletResult } : {}),
       completed: true,
     };
     saveOnboarding(finalOnboarding);
@@ -403,10 +399,10 @@ export function WalletAuthGate({
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-white tracking-tight">
-              Link Solana Wallet &amp; Open Desk
+              Solana Wallet &amp; Cloud Sync
             </h2>
             <p className="text-xs text-[#8E8E98] mt-1 leading-relaxed">
-              Solana wallet connection is required so Henzy can audit your live SPL holdings, price risks via CoinGecko, and coach your paper trades.
+              Optional — link a Solana wallet anytime for live SPL holdings audits, or sign in with Google to sync your paper book and drafts across devices.
             </p>
           </div>
           {!required && (
@@ -481,11 +477,11 @@ export function WalletAuthGate({
           </div>
         </div>
 
-        {/* Step 2: Solana Wallet (Required) */}
+        {/* Step 2: Solana Wallet (Optional) */}
         <div className="rounded-xl bg-black border border-white/[0.08] p-4 space-y-3">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-white">
-              2. Solana Wallet (Read-Only)
+              2. Solana Wallet (Optional · Read-Only)
             </span>
             {onboarding.walletVerified ? (
               <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
@@ -498,8 +494,8 @@ export function WalletAuthGate({
                 Linked ({activeAddress.slice(0, 4)}..{activeAddress.slice(-4)})
               </span>
             ) : (
-              <span className="text-amber-400 font-medium">
-                Required for Live Coaching
+              <span className="text-[#8E8E98] font-medium">
+                Link anytime for wallet audits
               </span>
             )}
           </div>
@@ -632,10 +628,10 @@ export function WalletAuthGate({
         {/* Step 3: Google Auth for Private Database + Local Mode fallback */}
         <div className="rounded-xl bg-black border border-white/[0.08] p-4 space-y-2.5">
           <div className="text-xs font-semibold text-white">
-            3. Enter Paper Desk &amp; Sync
+            3. Cloud Sync or Local Mode
           </div>
           <p className="text-[11px] text-[#8E8E98] leading-relaxed">
-            Sign in with Google to sync paper trades, mandate rules, and drafts to Firebase, or continue in Local Paper Mode with your linked Solana wallet.
+            Sign in with Google to save paper trades and drafts to Firebase, or keep chatting in Local Paper Mode.
           </p>
           <button
             type="button"
@@ -647,7 +643,7 @@ export function WalletAuthGate({
             <span>
               {signingIn
                 ? "Syncing workspace..."
-                : "Continue with Google & Open Desk"}
+                : "Continue with Google Sync"}
             </span>
           </button>
           <button
@@ -655,7 +651,7 @@ export function WalletAuthGate({
             onClick={handleContinueLocalMode}
             className="w-full min-h-[40px] px-4 rounded-xl bg-[#0E0E12] hover:bg-white/[0.08] border border-white/[0.1] text-[#D4D4D8] text-xs font-medium transition-colors"
           >
-            Continue in Local Paper Mode (Device Storage)
+            Save &amp; Continue in Local Mode
           </button>
         </div>
 

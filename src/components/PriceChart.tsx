@@ -22,6 +22,7 @@ interface PriceChartProps {
   entryPrice?: number | null;
   sourceLabel?: string;
   onRetry?: () => void;
+  onOpenFullChart?: () => void;
 }
 
 export function PriceChart({
@@ -37,6 +38,7 @@ export function PriceChart({
   entryPrice = null,
   sourceLabel = "Data by CoinGecko API",
   onRetry,
+  onOpenFullChart,
 }: PriceChartProps) {
   const derivedCandles: OhlcCandle[] =
     candles && candles.length >= 2
@@ -67,6 +69,7 @@ export function PriceChart({
       sourceLabel={sourceLabel}
       onRetry={onRetry}
       compact
+      onOpenFullChart={onOpenFullChart}
     />
   );
 }
