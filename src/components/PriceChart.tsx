@@ -7,12 +7,13 @@ export interface ChartPoint {
   volume?: number;
 }
 
-export type ChartTimeframe = "24H" | "7D" | "30D" | "90D";
+export type ChartTimeframe = "24H" | "7D" | "30D" | "90D" | "1Y" | "5Y" | "ALL";
 
 interface PriceChartProps {
   coinId?: string;
   symbol: string;
   name?: string;
+  mint?: string;
   points: ChartPoint[];
   candles?: OhlcCandle[];
   timeframe: ChartTimeframe;
@@ -29,6 +30,7 @@ export function PriceChart({
   coinId,
   symbol,
   name,
+  mint,
   points,
   candles,
   timeframe,
@@ -60,6 +62,7 @@ export function PriceChart({
       coinId={coinId || symbol.toLowerCase()}
       symbol={symbol}
       name={name}
+      mint={mint}
       candles={derivedCandles}
       timeframe={timeframe}
       onTimeframeChange={onTimeframeChange}

@@ -37,7 +37,11 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { OhlcCandle } from "../services/coingecko";
+import { useTheme } from "../context/ThemeContext";
+import {
+  type OhlcCandle,
+  fetchEarlierOhlcPage,
+} from "../services/coingecko";
 import { loadChartDrawings, saveChartDrawings } from "../services/storage";
 import type {
   ChartAnchor,
@@ -50,6 +54,7 @@ interface TradingChartCanvasProps {
   coinId: string;
   symbol: string;
   name?: string;
+  mint?: string;
   candles: OhlcCandle[];
   timeframe: ChartTimeframe;
   onTimeframeChange: (tf: ChartTimeframe) => void;
@@ -139,10 +144,21 @@ function computeEma(values: number[], period: number): number[] {
   return out;
 }
 
+const TIMEFRAME_DAYS_MAP: Record<ChartTimeframe, number> = {
+  "24H": 1,
+  "7D": 7,
+  "30D": 30,
+  "90D": 90,
+  "1Y": 365,
+  "5Y": 1825,
+  ALL: 9999,
+};
+
 export function TradingChartCanvas({
   coinId,
   symbol,
   name,
+  mint,
   candles,
   timeframe,
   onTimeframeChange,
@@ -155,6 +171,9 @@ export function TradingChartCanvas({
   compact = false,
   onOpenFullChart,
 }: TradingChartCanvasProps) {
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === "dark";
+
   const hostRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -164,8 +183,20 @@ export function TradingChartCanvas({
   const ema20SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const entryPriceLineRef = useRef<IPriceLine | null>(null);
   const activeStyleRef = useRef<ChartStyle | null>(null);
+  const activeThemeRef = useRef<"light" | "dark" | null>(null);
   const lastFittedKeyRef = useRef<string>("");
-  const prevWidthRef = useRef<number>(0);
+  const lastFittedWidthRef = useRef<number>(0);
+  const userInteractedRef = useRef<boolean>(false);
+
+  const [prependedCandles, setPrependedCandles] = useState<OhlcCandle[]>([]);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [hasMoreHistory, setHasMoreHistory] = useState(true);
+  const loadingEarlierRef = useRef(false);
+  const hasMoreHistoryRef = useRef(true);
+  loadingEarlierRef.current = loadingEarlier;
+  hasMoreHistoryRef.current = hasMoreHistory;
+  const savedRangeRef = useRef<{ from: number; to: number } | null>(null);
+  const pendingRangeShiftRef = useRef<number>(0);
 
   const [chartStyle, setChartStyle] = useState<ChartStyle>("candles");
   const [showEma, setShowEma] = useState(true);
@@ -212,8 +243,94 @@ export function TradingChartCanvas({
   const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
   const [, setRenderTick] = useState(0);
 
-  const candlesRef = useRef<OhlcCandle[]>(candles);
-  candlesRef.current = candles;
+  useEffect(() => {
+    setPrependedCandles([]);
+    setHasMoreHistory(true);
+    setLoadingEarlier(false);
+    loadingEarlierRef.current = false;
+    hasMoreHistoryRef.current = true;
+    savedRangeRef.current = null;
+    pendingRangeShiftRef.current = 0;
+  }, [coinId, timeframe]);
+
+  const mergedCandles = useMemo(() => {
+    if (prependedCandles.length === 0) return candles;
+    const bySec = new Map<number, OhlcCandle>();
+    for (const c of prependedCandles) {
+      bySec.set(Math.floor(c.ts / 1000), c);
+    }
+    for (const c of candles) {
+      bySec.set(Math.floor(c.ts / 1000), c);
+    }
+    return Array.from(bySec.values()).sort((a, b) => a.ts - b.ts);
+  }, [prependedCandles, candles]);
+
+  const candlesRef = useRef<OhlcCandle[]>(mergedCandles);
+  candlesRef.current = mergedCandles;
+
+  const triggerScrollBackRef = useRef<((fromIdx: number) => void) | null>(null);
+  triggerScrollBackRef.current = (fromIdx: number) => {
+    if (
+      fromIdx >= 12 ||
+      loadingEarlierRef.current ||
+      !hasMoreHistoryRef.current ||
+      !userInteractedRef.current ||
+      candlesRef.current.length < 15
+    ) {
+      return;
+    }
+
+    const oldest = candlesRef.current[0];
+    if (!oldest) return;
+    loadingEarlierRef.current = true;
+    setLoadingEarlier(true);
+    const activeCoin = coinId;
+    const activeTf = timeframe;
+
+    void fetchEarlierOhlcPage({
+      coinId: activeCoin,
+      days: TIMEFRAME_DAYS_MAP[activeTf],
+      beforeTs: oldest.ts,
+      symbol,
+      mint,
+    })
+      .then((res) => {
+        if (activeCoin !== coinId || activeTf !== timeframe) return;
+        const currentOldestSec = candlesRef.current[0]
+          ? Math.floor(candlesRef.current[0].ts / 1000)
+          : Infinity;
+        const strictlyOlder = res.candles.filter(
+          (c) => Math.floor(c.ts / 1000) < currentOldestSec
+        );
+        if (strictlyOlder.length > 0) {
+          const curRange = chartRef.current?.timeScale().getVisibleLogicalRange();
+          if (curRange) {
+            savedRangeRef.current = {
+              from: Number(curRange.from),
+              to: Number(curRange.to),
+            };
+            pendingRangeShiftRef.current = strictlyOlder.length;
+          }
+          setPrependedCandles((prev) => {
+            const bySec = new Map<number, OhlcCandle>();
+            for (const c of strictlyOlder) bySec.set(Math.floor(c.ts / 1000), c);
+            for (const c of prev) bySec.set(Math.floor(c.ts / 1000), c);
+            return Array.from(bySec.values()).sort((a, b) => a.ts - b.ts);
+          });
+        }
+        const more = Boolean(res.hasMore && strictlyOlder.length > 0);
+        hasMoreHistoryRef.current = more;
+        setHasMoreHistory(more);
+      })
+      .catch(() => {
+        hasMoreHistoryRef.current = false;
+        setHasMoreHistory(false);
+      })
+      .finally(() => {
+        loadingEarlierRef.current = false;
+        setLoadingEarlier(false);
+      });
+  };
 
   useEffect(() => {
     setDrawings(loadChartDrawings(coinId));
@@ -432,7 +549,6 @@ export function TradingChartCanvas({
     const initW = Math.max(240, Math.floor(initialRect.width));
     const initH = Math.max(200, Math.floor(initialRect.height));
     setCanvasSize({ width: initW, height: initH });
-    prevWidthRef.current = initW;
 
     const chart = createChart(container, {
       width: initW,
@@ -471,13 +587,13 @@ export function TradingChartCanvas({
         borderColor: "rgba(255, 255, 255, 0.08)",
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 8,
+        rightOffset: 3,
         fixLeftEdge: false,
         fixRightEdge: false,
         shiftVisibleRangeOnNewBar: false,
         rightBarStaysOnScroll: true,
-        minBarSpacing: 1.5,
-        maxBarSpacing: 48,
+        minBarSpacing: 1,
+        maxBarSpacing: 80,
       },
       handleScroll: {
         mouseWheel: true,
@@ -527,7 +643,13 @@ export function TradingChartCanvas({
     ema20SeriesRef.current = ema20Series;
 
     const syncTick = () => setRenderTick((t) => (t + 1) % 1_000_000);
-    chart.timeScale().subscribeVisibleLogicalRangeChange(syncTick);
+    const onLogicalRangeChange = (range: { from: number; to: number } | null) => {
+      syncTick();
+      if (range && typeof range.from === "number") {
+        triggerScrollBackRef.current?.(range.from);
+      }
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onLogicalRangeChange);
 
     const onCrosshairMove = (param: {
       time?: unknown;
@@ -545,17 +667,36 @@ export function TradingChartCanvas({
     };
     chart.subscribeCrosshairMove(onCrosshairMove);
 
+    const markUserInteracted = () => {
+      userInteractedRef.current = true;
+    };
+    container.addEventListener("wheel", markUserInteracted, { passive: true });
+    container.addEventListener("pointerdown", markUserInteracted, {
+      passive: true,
+    });
+
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
         setCanvasSize({ width, height });
-        if (width > 20 && height > 20) {
-          chart.resize(Math.floor(width), Math.floor(height));
-          if (prevWidthRef.current <= 40 && candlesRef.current.length > 0) {
-            chart.timeScale().fitContent();
+        if (width > 40 && height > 40) {
+          const flooredW = Math.floor(width);
+          const flooredH = Math.floor(height);
+          chart.resize(flooredW, flooredH);
+          if (
+            candlesRef.current.length > 0 &&
+            !userInteractedRef.current &&
+            Math.abs(flooredW - lastFittedWidthRef.current) > 20
+          ) {
+            lastFittedWidthRef.current = flooredW;
+            requestAnimationFrame(() => {
+              if (!chartRef.current) return;
+              chartRef.current.timeScale().fitContent();
+              chartRef.current.priceScale("right").applyOptions({ autoScale: true });
+              syncTick();
+            });
           }
         }
-        prevWidthRef.current = width;
         syncTick();
       }
     });
@@ -563,7 +704,9 @@ export function TradingChartCanvas({
 
     return () => {
       ro.disconnect();
-      chart.timeScale().unsubscribeVisibleLogicalRangeChange(syncTick);
+      container.removeEventListener("wheel", markUserInteracted);
+      container.removeEventListener("pointerdown", markUserInteracted);
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onLogicalRangeChange);
       chart.unsubscribeCrosshairMove(onCrosshairMove);
       chart.remove();
       chartRef.current = null;
@@ -575,19 +718,60 @@ export function TradingChartCanvas({
     };
   }, []);
 
-  // Update main series, EMAs, volume, and auto-fit cleanly
+  // Dynamically apply theme colors to Lightweight Charts instance
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    chart.applyOptions({
+      layout: {
+        background: { type: ColorType.Solid, color: isDark ? "#000000" : "#FFFFFF" },
+        textColor: isDark ? "#8E8E98" : "#475569",
+      },
+      grid: {
+        vertLines: {
+          color: isDark ? "rgba(255, 255, 255, 0.04)" : "rgba(15, 23, 42, 0.05)",
+        },
+        horzLines: {
+          color: isDark ? "rgba(255, 255, 255, 0.045)" : "rgba(15, 23, 42, 0.06)",
+        },
+      },
+      crosshair: {
+        vertLine: {
+          color: isDark ? "rgba(244, 244, 245, 0.25)" : "rgba(15, 23, 42, 0.25)",
+          labelBackgroundColor: isDark ? "#18181B" : "#0F172A",
+        },
+        horzLine: {
+          color: isDark ? "rgba(244, 244, 245, 0.25)" : "rgba(15, 23, 42, 0.25)",
+          labelBackgroundColor: isDark ? "#18181B" : "#0F172A",
+        },
+      },
+      rightPriceScale: {
+        borderColor: isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(15, 23, 42, 0.10)",
+      },
+      timeScale: {
+        borderColor: isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(15, 23, 42, 0.10)",
+      },
+    });
+  }, [isDark]);
+
+  // Update main series, EMAs, volume, and preserve scroll-back anchor cleanly
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
 
+    const bullHex = isDark ? "#34D399" : "#16A34A";
+    const bearHex = isDark ? "#F87171" : "#DC2626";
     const lastPrice =
-      candles.length > 0 ? candles[candles.length - 1].close : 1;
+      mergedCandles.length > 0 ? mergedCandles[mergedCandles.length - 1].close : 1;
     const priceFmt = getPrecisionForPrice(lastPrice);
-    const firstOpen = candles.length > 0 ? candles[0].open : 1;
+    const firstOpen = mergedCandles.length > 0 ? mergedCandles[0].open : 1;
     const isUp = lastPrice >= firstOpen;
 
     let mainSeries = mainSeriesRef.current;
-    const styleChanged = activeStyleRef.current !== chartStyle || !mainSeries;
+    const styleChanged =
+      activeStyleRef.current !== chartStyle ||
+      activeThemeRef.current !== resolvedTheme ||
+      !mainSeries;
 
     if (styleChanged) {
       if (mainSeries) {
@@ -602,12 +786,12 @@ export function TradingChartCanvas({
 
       if (chartStyle === "candles") {
         mainSeries = chart.addSeries(CandlestickSeries, {
-          upColor: "#34D399",
-          downColor: "#F87171",
-          borderUpColor: "#34D399",
-          borderDownColor: "#F87171",
-          wickUpColor: "#34D399",
-          wickDownColor: "#F87171",
+          upColor: bullHex,
+          downColor: bearHex,
+          borderUpColor: bullHex,
+          borderDownColor: bearHex,
+          wickUpColor: bullHex,
+          wickDownColor: bearHex,
           priceFormat: {
             type: "price",
             precision: priceFmt.precision,
@@ -615,13 +799,17 @@ export function TradingChartCanvas({
           },
         });
       } else {
-        const stroke = isUp ? "#34D399" : "#F87171";
+        const stroke = isUp ? bullHex : bearHex;
         mainSeries = chart.addSeries(AreaSeries, {
           lineColor: stroke,
           topColor: isUp
-            ? "rgba(52, 211, 153, 0.28)"
-            : "rgba(248, 113, 113, 0.28)",
-          bottomColor: "rgba(0, 0, 0, 0.0)",
+            ? isDark
+              ? "rgba(52, 211, 153, 0.28)"
+              : "rgba(22, 163, 74, 0.24)"
+            : isDark
+              ? "rgba(248, 113, 113, 0.28)"
+              : "rgba(220, 38, 38, 0.22)",
+          bottomColor: isDark ? "rgba(0, 0, 0, 0.0)" : "rgba(255, 255, 255, 0.0)",
           lineWidth: 2,
           priceFormat: {
             type: "price",
@@ -633,6 +821,7 @@ export function TradingChartCanvas({
 
       mainSeriesRef.current = mainSeries;
       activeStyleRef.current = chartStyle;
+      activeThemeRef.current = resolvedTheme;
     } else if (mainSeries) {
       if (chartStyle === "candles") {
         mainSeries.applyOptions({
@@ -643,12 +832,16 @@ export function TradingChartCanvas({
           },
         });
       } else {
-        const stroke = isUp ? "#34D399" : "#F87171";
+        const stroke = isUp ? bullHex : bearHex;
         mainSeries.applyOptions({
           lineColor: stroke,
           topColor: isUp
-            ? "rgba(52, 211, 153, 0.28)"
-            : "rgba(248, 113, 113, 0.28)",
+            ? isDark
+              ? "rgba(52, 211, 153, 0.28)"
+              : "rgba(22, 163, 74, 0.24)"
+            : isDark
+              ? "rgba(248, 113, 113, 0.28)"
+              : "rgba(220, 38, 38, 0.22)",
           priceFormat: {
             type: "price",
             precision: priceFmt.precision,
@@ -662,7 +855,7 @@ export function TradingChartCanvas({
 
     if (chartStyle === "candles") {
       mainSeries.setData(
-        candles.map((c) => ({
+        mergedCandles.map((c) => ({
           time: Math.floor(c.ts / 1000) as UTCTimestamp,
           open: c.open,
           high: c.high,
@@ -672,7 +865,7 @@ export function TradingChartCanvas({
       );
     } else {
       mainSeries.setData(
-        candles.map((c) => ({
+        mergedCandles.map((c) => ({
           time: Math.floor(c.ts / 1000) as UTCTimestamp,
           value: c.close,
         }))
@@ -680,22 +873,27 @@ export function TradingChartCanvas({
     }
 
     volSeriesRef.current?.setData(
-      candles.map((c) => ({
+      mergedCandles.map((c) => ({
         time: Math.floor(c.ts / 1000) as UTCTimestamp,
         value: c.volume ?? 0,
         color:
           c.close >= c.open
-            ? "rgba(52, 211, 153, 0.28)"
-            : "rgba(248, 113, 113, 0.28)",
+            ? isDark
+              ? "rgba(52, 211, 153, 0.28)"
+              : "rgba(22, 163, 74, 0.28)"
+            : isDark
+              ? "rgba(248, 113, 113, 0.28)"
+              : "rgba(220, 38, 38, 0.28)",
       }))
     );
 
-    const closes = candles.map((c) => c.close);
+    const closes = mergedCandles.map((c) => c.close);
     const e9 = computeEma(closes, 9);
     const e20 = computeEma(closes, 20);
-    if (showEma && candles.length >= 10) {
+    if (showEma && mergedCandles.length >= 10) {
       ema9SeriesRef.current?.applyOptions({
         visible: true,
+        color: isDark ? "#38BDF8" : "#0284C7",
         priceFormat: {
           type: "price",
           precision: priceFmt.precision,
@@ -704,6 +902,7 @@ export function TradingChartCanvas({
       });
       ema20SeriesRef.current?.applyOptions({
         visible: true,
+        color: isDark ? "#FBBF24" : "#D97706",
         priceFormat: {
           type: "price",
           precision: priceFmt.precision,
@@ -711,13 +910,13 @@ export function TradingChartCanvas({
         },
       });
       ema9SeriesRef.current?.setData(
-        candles.map((c, idx) => ({
+        mergedCandles.map((c, idx) => ({
           time: Math.floor(c.ts / 1000) as UTCTimestamp,
           value: e9[idx],
         }))
       );
       ema20SeriesRef.current?.setData(
-        candles.map((c, idx) => ({
+        mergedCandles.map((c, idx) => ({
           time: Math.floor(c.ts / 1000) as UTCTimestamp,
           value: e20[idx],
         }))
@@ -738,7 +937,7 @@ export function TradingChartCanvas({
     if (entryPrice && Number.isFinite(entryPrice) && entryPrice > 0) {
       entryPriceLineRef.current = mainSeries.createPriceLine({
         price: entryPrice,
-        color: "#34D399",
+        color: bullHex,
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: true,
@@ -746,14 +945,46 @@ export function TradingChartCanvas({
       });
     }
 
-    const fitKey = `${coinId}:${timeframe}:${candles.length > 0 ? "ready" : "empty"}`;
-    if (candles.length > 0 && (lastFittedKeyRef.current !== fitKey || styleChanged)) {
-      chart.timeScale().fitContent();
-      chart.priceScale("right").applyOptions({ autoScale: true });
-      lastFittedKeyRef.current = fitKey;
+    if (pendingRangeShiftRef.current > 0 && savedRangeRef.current) {
+      const shift = pendingRangeShiftRef.current;
+      const saved = savedRangeRef.current;
+      pendingRangeShiftRef.current = 0;
+      savedRangeRef.current = null;
+      chart.timeScale().setVisibleLogicalRange({
+        from: (saved.from + shift) as Logical,
+        to: (saved.to + shift) as Logical,
+      });
+    }
+
+    const fitKey = `${coinId}:${timeframe}:${mergedCandles.length > 0 ? "ready" : "empty"}`;
+    if (mergedCandles.length > 0 && (lastFittedKeyRef.current !== fitKey || styleChanged)) {
+      const wasThemeChangeOnly =
+        lastFittedKeyRef.current === fitKey && userInteractedRef.current;
+      if (!wasThemeChangeOnly) {
+        userInteractedRef.current = false;
+        lastFittedKeyRef.current = fitKey;
+        const hostW = Math.floor(hostRef.current?.clientWidth || 0);
+        lastFittedWidthRef.current = hostW;
+        chart.timeScale().fitContent();
+        chart.priceScale("right").applyOptions({ autoScale: true });
+        requestAnimationFrame(() => {
+          if (!chartRef.current) return;
+          const wNow = Math.floor(hostRef.current?.clientWidth || 0);
+          const hNow = Math.floor(hostRef.current?.clientHeight || 0);
+          if (wNow > 40 && hNow > 40) {
+            chartRef.current.resize(wNow, hNow);
+            lastFittedWidthRef.current = wNow;
+          }
+          if (!userInteractedRef.current) {
+            chartRef.current.timeScale().fitContent();
+            chartRef.current.priceScale("right").applyOptions({ autoScale: true });
+          }
+          setRenderTick((t) => (t + 1) % 1_000_000);
+        });
+      }
     }
     setRenderTick((t) => (t + 1) % 1_000_000);
-  }, [candles, chartStyle, showEma, entryPrice, coinId, timeframe]);
+  }, [mergedCandles, chartStyle, showEma, entryPrice, coinId, timeframe, isDark, resolvedTheme]);
 
   // Lock chart scroll during drawing or dragging
   useEffect(() => {
@@ -773,6 +1004,8 @@ export function TradingChartCanvas({
   const handleResetView = () => {
     const chart = chartRef.current;
     if (!chart) return;
+    userInteractedRef.current = false;
+    lastFittedWidthRef.current = Math.floor(hostRef.current?.clientWidth || 0);
     chart.timeScale().fitContent();
     chart.priceScale("right").applyOptions({ autoScale: true });
     setRenderTick((t) => (t + 1) % 1_000_000);
@@ -781,6 +1014,7 @@ export function TradingChartCanvas({
   const handleZoom = (factor: number) => {
     const chart = chartRef.current;
     if (!chart) return;
+    userInteractedRef.current = true;
     const ts = chart.timeScale();
     const range = ts.getVisibleLogicalRange();
     if (!range) return;
@@ -1160,19 +1394,19 @@ export function TradingChartCanvas({
     setPointerPreview(null);
   };
 
-  const latestCandle = candles[candles.length - 1] ?? null;
+  const latestCandle = mergedCandles[mergedCandles.length - 1] ?? null;
   const activeCandle = hoverCandle ?? latestCandle;
   const periodStats = useMemo(() => {
-    if (candles.length === 0) return null;
-    const first = candles[0].open;
-    const last = candles[candles.length - 1].close;
+    if (mergedCandles.length === 0) return null;
+    const first = mergedCandles[0].open;
+    const last = mergedCandles[mergedCandles.length - 1].close;
     const deltaPct = first > 0 ? ((last - first) / first) * 100 : 0;
-    const min = Math.min(...candles.map((c) => c.low));
-    const max = Math.max(...candles.map((c) => c.high));
+    const min = Math.min(...mergedCandles.map((c) => c.low));
+    const max = Math.max(...mergedCandles.map((c) => c.high));
     return { deltaPct, min, max, isPositive: deltaPct >= 0 };
-  }, [candles]);
+  }, [mergedCandles]);
 
-  const timeframes: ChartTimeframe[] = ["24H", "7D", "30D", "90D"];
+  const timeframes: ChartTimeframe[] = ["24H", "7D", "30D", "90D", "1Y", "5Y", "ALL"];
   const tools: Array<{
     id: DrawingToolType;
     label: string;
@@ -1202,8 +1436,32 @@ export function TradingChartCanvas({
     const x1 = timeToX(d.p1.ts);
     const y1 = priceToY(d.p1.price);
     const isSelected = selectedDrawingId === d.id;
-    const baseColor = d.color || "#E4E4E7";
-    const strokeAccent = isSelected ? "#FFFFFF" : baseColor;
+    const isDefaultNeutral = !d.color || d.color === "#F4F4F5" || d.color === "#E4E4E7";
+    const baseColor = isDefaultNeutral
+      ? isDark
+        ? "#E4E4E7"
+        : "#0F172A"
+      : d.color!;
+    const strokeAccent = isSelected
+      ? isDark
+        ? "#FFFFFF"
+        : "#020617"
+      : baseColor;
+    const pillBg = isDark ? "#0B0B0E" : "#FFFFFF";
+    const labelBg = isSelected
+      ? isDark
+        ? "#F4F4F5"
+        : "#0F172A"
+      : isDark
+        ? "#18181B"
+        : "#F1F5F9";
+    const labelTextFill = isSelected
+      ? isDark
+        ? "#000000"
+        : "#FFFFFF"
+      : baseColor;
+    const handleFill = isDark ? "#000000" : "#FFFFFF";
+    const neutralBorder = isDark ? "rgba(255,255,255,0.22)" : "rgba(15,23,42,0.22)";
     const plotRight = Math.max(200, canvasSize.width - 56);
     const plotBottom = Math.max(180, canvasSize.height - 26);
 
@@ -1268,13 +1526,13 @@ export function TradingChartCanvas({
             width={82}
             height={18}
             rx={4}
-            fill={isSelected ? "#F4F4F5" : "#18181B"}
-            stroke="rgba(255,255,255,0.22)"
+            fill={labelBg}
+            stroke={neutralBorder}
           />
           <text
             x={14}
             y={y1 + 2.5}
-            fill={isSelected ? "#000000" : baseColor}
+            fill={labelTextFill}
             fontSize="10"
             fontWeight="600"
           >
@@ -1309,14 +1567,14 @@ export function TradingChartCanvas({
             width={64}
             height={18}
             rx={4}
-            fill={isSelected ? "#F4F4F5" : "#18181B"}
-            stroke="rgba(255,255,255,0.22)"
+            fill={labelBg}
+            stroke={neutralBorder}
           />
           <text
             x={Math.max(36, x1)}
             y={20}
             textAnchor="middle"
-            fill={isSelected ? "#000000" : baseColor}
+            fill={labelTextFill}
             fontSize="9.5"
             fontWeight="600"
           >
@@ -1342,8 +1600,8 @@ export function TradingChartCanvas({
             width={boxW}
             height={22}
             rx={5}
-            fill="#0B0B0E"
-            stroke={isSelected ? "#FFFFFF" : baseColor}
+            fill={pillBg}
+            stroke={strokeAccent}
             strokeWidth={isSelected ? 1.5 : 1}
           />
           <text
@@ -1413,7 +1671,7 @@ export function TradingChartCanvas({
                 cx={x1}
                 cy={y1}
                 r={isSelected ? 5.5 : 4}
-                fill="#000000"
+                fill={handleFill}
                 stroke={strokeAccent}
                 strokeWidth={2}
                 className="pointer-events-none"
@@ -1432,7 +1690,7 @@ export function TradingChartCanvas({
                 cx={x2}
                 cy={y2}
                 r={isSelected ? 5.5 : 4}
-                fill="#000000"
+                fill={handleFill}
                 stroke={strokeAccent}
                 strokeWidth={2}
                 className="pointer-events-none"
@@ -1457,7 +1715,7 @@ export function TradingChartCanvas({
         >
           <polygon
             points={`${x1},${y1} ${x2},${y2} ${x2},${y2 + dy} ${x1},${y1 + dy}`}
-            fill="rgba(244,244,245,0.06)"
+            fill={isDark ? "rgba(244,244,245,0.06)" : "rgba(15,23,42,0.05)"}
             className="cursor-move"
             onPointerDown={(e) => startBodyDrag(e, d)}
           />
@@ -1496,7 +1754,7 @@ export function TradingChartCanvas({
                 cx={x1}
                 cy={y1}
                 r={4.5}
-                fill="#000"
+                fill={handleFill}
                 stroke={strokeAccent}
                 strokeWidth={2}
                 className="pointer-events-none"
@@ -1515,7 +1773,7 @@ export function TradingChartCanvas({
                 cx={x2}
                 cy={y2}
                 r={4.5}
-                fill="#000"
+                fill={handleFill}
                 stroke={strokeAccent}
                 strokeWidth={2}
                 className="pointer-events-none"
@@ -1534,7 +1792,7 @@ export function TradingChartCanvas({
                 cx={x1}
                 cy={y3}
                 r={4.5}
-                fill="#000"
+                fill={handleFill}
                 stroke="#38BDF8"
                 strokeWidth={2}
                 className="pointer-events-none"
@@ -1573,7 +1831,6 @@ export function TradingChartCanvas({
           opacity={isDraft ? 0.85 : 1}
           className={isDraft ? "pointer-events-none" : "pointer-events-auto"}
         >
-          {/* Profit Zone */}
           <rect
             x={leftX}
             y={Math.min(y1, y2)}
@@ -1585,7 +1842,6 @@ export function TradingChartCanvas({
             className="cursor-move"
             onPointerDown={(e) => startBodyDrag(e, d)}
           />
-          {/* Stop Zone */}
           <rect
             x={leftX}
             y={Math.min(y1, y3)}
@@ -1597,29 +1853,27 @@ export function TradingChartCanvas({
             className="cursor-move"
             onPointerDown={(e) => startBodyDrag(e, d)}
           />
-          {/* Entry Baseline */}
           <line
             x1={leftX}
             y1={y1}
             x2={rightX}
             y2={y1}
-            stroke="#F4F4F5"
+            stroke={isDark ? "#F4F4F5" : "#0F172A"}
             strokeWidth={1.6}
           />
-          {/* Center R:R Pill */}
           <rect
             x={leftX + 6}
             y={y1 - 10}
             width={106}
             height={20}
             rx={4}
-            fill="#0B0B0E"
-            stroke={isSelected ? "#FFFFFF" : "rgba(255,255,255,0.22)"}
+            fill={pillBg}
+            stroke={isSelected ? strokeAccent : neutralBorder}
           />
           <text
             x={leftX + 12}
             y={y1 + 3}
-            fill="#F4F4F5"
+            fill={isDark ? "#F4F4F5" : "#0F172A"}
             fontSize="10"
             fontWeight="600"
           >
@@ -1628,7 +1882,7 @@ export function TradingChartCanvas({
           <text
             x={leftX + 6}
             y={isLong ? y2 + 12 : y2 - 4}
-            fill="#34D399"
+            fill={isDark ? "#34D399" : "#15803D"}
             fontSize="9.5"
             fontWeight="600"
           >
@@ -1637,7 +1891,7 @@ export function TradingChartCanvas({
           <text
             x={leftX + 6}
             y={isLong ? y3 - 4 : y3 + 12}
-            fill="#F87171"
+            fill={isDark ? "#F87171" : "#DC2626"}
             fontSize="9.5"
             fontWeight="600"
           >
@@ -1660,8 +1914,8 @@ export function TradingChartCanvas({
                 cx={leftX}
                 cy={y1}
                 r={5}
-                fill="#000"
-                stroke="#F4F4F5"
+                fill={handleFill}
+                stroke={isDark ? "#F4F4F5" : "#0F172A"}
                 strokeWidth={2}
                 className="pointer-events-none"
               />
@@ -1679,7 +1933,7 @@ export function TradingChartCanvas({
                 cx={rightX}
                 cy={y2}
                 r={5}
-                fill="#000"
+                fill={handleFill}
                 stroke="#34D399"
                 strokeWidth={2}
                 className="pointer-events-none"
@@ -1698,7 +1952,7 @@ export function TradingChartCanvas({
                 cx={rightX}
                 cy={y3}
                 r={5}
-                fill="#000"
+                fill={handleFill}
                 stroke="#F87171"
                 strokeWidth={2}
                 className="pointer-events-none"
@@ -1729,8 +1983,16 @@ export function TradingChartCanvas({
             y={ry}
             width={rw}
             height={rh}
-            fill={isSelected ? "rgba(244,244,245,0.14)" : "rgba(244,244,245,0.07)"}
-            stroke={isSelected ? "#FFFFFF" : baseColor}
+            fill={
+              isDark
+                ? isSelected
+                  ? "rgba(244,244,245,0.14)"
+                  : "rgba(244,244,245,0.07)"
+                : isSelected
+                  ? "rgba(15,23,42,0.12)"
+                  : "rgba(15,23,42,0.06)"
+            }
+            stroke={strokeAccent}
             strokeOpacity={isSelected ? 0.9 : 0.55}
             strokeWidth={isSelected ? 1.6 : 1.1}
             className="cursor-move"
@@ -1762,7 +2024,7 @@ export function TradingChartCanvas({
                 cx={x1}
                 cy={y1}
                 r={isSelected ? 5 : 3.5}
-                fill="#000"
+                fill={handleFill}
                 stroke={strokeAccent}
                 strokeWidth={1.8}
                 className="pointer-events-none"
@@ -1781,7 +2043,7 @@ export function TradingChartCanvas({
                 cx={x2}
                 cy={y2}
                 r={isSelected ? 5 : 3.5}
-                fill="#000"
+                fill={handleFill}
                 stroke={strokeAccent}
                 strokeWidth={1.8}
                 className="pointer-events-none"
@@ -1798,7 +2060,13 @@ export function TradingChartCanvas({
       const pct = p1 > 0 ? ((p2 - p1) / p1) * 100 : 0;
       const diff = p2 - p1;
       const positive = pct >= 0;
-      const color = positive ? "#34D399" : "#F87171";
+      const color = positive
+        ? isDark
+          ? "#34D399"
+          : "#16A34A"
+        : isDark
+          ? "#F87171"
+          : "#DC2626";
       const midX = (x1 + x2) / 2;
       const midY = (y1 + y2) / 2;
       const span = formatDurationSpan((d.p2?.ts ?? d.p1.ts) - d.p1.ts);
@@ -1828,7 +2096,7 @@ export function TradingChartCanvas({
             width={144}
             height={22}
             rx={5}
-            fill="#0B0B0E"
+            fill={pillBg}
             stroke={color}
           />
           <text
@@ -1859,7 +2127,7 @@ export function TradingChartCanvas({
                 cx={x1}
                 cy={y1}
                 r={4.5}
-                fill="#000"
+                fill={handleFill}
                 stroke={color}
                 strokeWidth={2}
                 className="pointer-events-none"
@@ -1878,7 +2146,7 @@ export function TradingChartCanvas({
                 cx={x2}
                 cy={y2}
                 r={4.5}
-                fill="#000"
+                fill={handleFill}
                 stroke={color}
                 strokeWidth={2}
                 className="pointer-events-none"
@@ -1907,7 +2175,7 @@ export function TradingChartCanvas({
             y1={y1}
             x2={x2}
             y2={y2}
-            stroke="rgba(244,244,245,0.35)"
+            stroke={isDark ? "rgba(244,244,245,0.35)" : "rgba(15,23,42,0.35)"}
             strokeDasharray="3 3"
             strokeWidth={1.2}
           />
@@ -1935,14 +2203,22 @@ export function TradingChartCanvas({
                   y1={ly}
                   x2={maxX}
                   y2={ly}
-                  stroke={isGold ? "rgba(251,191,36,0.85)" : "rgba(244,244,245,0.4)"}
+                  stroke={
+                    isGold
+                      ? isDark
+                        ? "rgba(251,191,36,0.85)"
+                        : "rgba(217,119,6,0.85)"
+                      : isDark
+                        ? "rgba(244,244,245,0.4)"
+                        : "rgba(15,23,42,0.35)"
+                  }
                   strokeWidth={isGold ? 1.5 : 1}
                   strokeDasharray="4 3"
                 />
                 <text
                   x={minX + 4}
                   y={ly - 3}
-                  fill={isGold ? "#FBBF24" : "#A1A1AA"}
+                  fill={isGold ? (isDark ? "#FBBF24" : "#B45309") : isDark ? "#A1A1AA" : "#475569"}
                   fontSize="9.5"
                   fontWeight="600"
                 >
@@ -1967,7 +2243,7 @@ export function TradingChartCanvas({
                 cx={x1}
                 cy={y1}
                 r={5}
-                fill="#000"
+                fill={handleFill}
                 stroke="#FBBF24"
                 strokeWidth={2}
                 className="pointer-events-none"
@@ -1986,7 +2262,7 @@ export function TradingChartCanvas({
                 cx={x2}
                 cy={y2}
                 r={5}
-                fill="#000"
+                fill={handleFill}
                 stroke="#FBBF24"
                 strokeWidth={2}
                 className="pointer-events-none"
@@ -2001,14 +2277,14 @@ export function TradingChartCanvas({
   };
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col h-full bg-[#070709] border border-white/[0.08] rounded-2xl overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col h-full bg-white dark:bg-[#070709] border border-slate-200 dark:border-white/[0.08] rounded-2xl overflow-hidden transition-colors">
       {/* Top Terminal Telemetry & Controls Bar */}
-      <div className="px-3 py-2 border-b border-white/[0.07] bg-[#0B0B0E] flex flex-wrap items-center justify-between gap-2">
+      <div className="px-3 py-2 border-b border-slate-200 dark:border-white/[0.07] bg-slate-50 dark:bg-[#0B0B0E] flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
           <div className="flex items-baseline gap-1.5">
-            <span className="text-sm font-semibold text-white">{symbol}</span>
+            <span className="text-sm font-semibold text-slate-900 dark:text-white">{symbol}</span>
             {name && !compact && (
-              <span className="text-[11px] text-[#71717A] hidden sm:inline">
+              <span className="text-[11px] text-slate-500 dark:text-[#71717A] hidden sm:inline">
                 {name}
               </span>
             )}
@@ -2016,13 +2292,15 @@ export function TradingChartCanvas({
 
           {activeCandle && (
             <div className="flex items-center gap-2 text-xs tabular-nums">
-              <span className="font-semibold text-white">
+              <span className="font-semibold text-slate-900 dark:text-white">
                 {formatPrice(activeCandle.close)}
               </span>
               {periodStats && (
                 <span
                   className={
-                    periodStats.isPositive ? "text-emerald-400" : "text-red-400"
+                    periodStats.isPositive
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-red-600 dark:text-red-400"
                   }
                 >
                   {periodStats.isPositive ? "+" : ""}
@@ -2030,7 +2308,7 @@ export function TradingChartCanvas({
                 </span>
               )}
               {!compact && (
-                <span className="hidden md:inline text-[11px] text-[#71717A]">
+                <span className="hidden md:inline text-[11px] text-slate-500 dark:text-[#71717A]">
                   O {formatAxisPrice(activeCandle.open)} · H{" "}
                   {formatAxisPrice(activeCandle.high)} · L{" "}
                   {formatAxisPrice(activeCandle.low)} · C{" "}
@@ -2041,16 +2319,16 @@ export function TradingChartCanvas({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-black border border-white/[0.08]">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
             <button
               type="button"
               onClick={() => setChartStyle("candles")}
               title="Candlesticks"
               className={`min-h-[26px] px-2 rounded-md text-[11px] font-medium flex items-center gap-1 whitespace-nowrap ${
                 chartStyle === "candles"
-                  ? "bg-[#F4F4F5] text-black font-semibold"
-                  : "text-[#8E8E98] hover:text-white"
+                  ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                  : "text-slate-600 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
               }`}
             >
               <CandlestickChart className="w-3 h-3" />
@@ -2062,8 +2340,8 @@ export function TradingChartCanvas({
               title="Area Line"
               className={`min-h-[26px] px-2 rounded-md text-[11px] font-medium whitespace-nowrap ${
                 chartStyle === "area"
-                  ? "bg-[#F4F4F5] text-black font-semibold"
-                  : "text-[#8E8E98] hover:text-white"
+                  ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                  : "text-slate-600 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
               }`}
             >
               Line
@@ -2076,8 +2354,8 @@ export function TradingChartCanvas({
             title="Toggle EMA 9 & EMA 20"
             className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-medium whitespace-nowrap transition-colors ${
               showEma
-                ? "bg-white/[0.1] border-white/25 text-white"
-                : "bg-black border-white/[0.08] text-[#71717A] hover:text-white"
+                ? "bg-slate-200/80 dark:bg-white/[0.1] border-slate-300 dark:border-white/25 text-slate-900 dark:text-white"
+                : "bg-white dark:bg-black border-slate-200 dark:border-white/[0.08] text-slate-500 dark:text-[#71717A] hover:text-slate-900 dark:hover:text-white"
             }`}
           >
             EMA
@@ -2090,8 +2368,8 @@ export function TradingChartCanvas({
               title="Magnet Snap to Candle OHLC"
               className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
                 magnetSnap
-                  ? "bg-white/[0.1] border-white/25 text-white"
-                  : "bg-black border-white/[0.08] text-[#71717A] hover:text-white"
+                  ? "bg-slate-200/80 dark:bg-white/[0.1] border-slate-300 dark:border-white/25 text-slate-900 dark:text-white"
+                  : "bg-white dark:bg-black border-slate-200 dark:border-white/[0.08] text-slate-500 dark:text-[#71717A] hover:text-slate-900 dark:hover:text-white"
               }`}
             >
               <Magnet className="w-3 h-3" />
@@ -2099,7 +2377,7 @@ export function TradingChartCanvas({
             </button>
           )}
 
-          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-black border border-white/[0.08]">
+          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
             {timeframes.map((tf) => {
               const active = timeframe === tf;
               return (
@@ -2109,8 +2387,8 @@ export function TradingChartCanvas({
                   onClick={() => onTimeframeChange(tf)}
                   className={`min-h-[26px] px-1.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
                     active
-                      ? "bg-[#F4F4F5] text-black font-semibold"
-                      : "text-[#8E8E98] hover:text-white"
+                      ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                      : "text-slate-600 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
                   }`}
                 >
                   {tf}
@@ -2119,13 +2397,13 @@ export function TradingChartCanvas({
             })}
           </div>
 
-          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-black border border-white/[0.08]">
+          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
             <button
               type="button"
               onClick={() => handleZoom(1.3)}
               title="Zoom Out"
               aria-label="Zoom out chart"
-              className="min-h-[26px] px-1.5 rounded-md text-[#8E8E98] hover:text-white flex items-center justify-center"
+              className="min-h-[26px] px-1.5 rounded-md text-slate-600 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white flex items-center justify-center"
             >
               <ZoomOut className="w-3 h-3" />
             </button>
@@ -2134,7 +2412,7 @@ export function TradingChartCanvas({
               onClick={() => handleZoom(0.75)}
               title="Zoom In"
               aria-label="Zoom in chart"
-              className="min-h-[26px] px-1.5 rounded-md text-[#8E8E98] hover:text-white flex items-center justify-center"
+              className="min-h-[26px] px-1.5 rounded-md text-slate-600 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white flex items-center justify-center"
             >
               <ZoomIn className="w-3 h-3" />
             </button>
@@ -2143,7 +2421,7 @@ export function TradingChartCanvas({
               onClick={handleResetView}
               title="Fit & Reset Chart Scale"
               aria-label="Fit and reset chart scale"
-              className="min-h-[26px] px-1.5 rounded-md text-[#8E8E98] hover:text-white flex items-center justify-center"
+              className="min-h-[26px] px-1.5 rounded-md text-slate-600 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white flex items-center justify-center"
             >
               <Maximize2 className="w-3 h-3" />
             </button>
@@ -2153,7 +2431,7 @@ export function TradingChartCanvas({
               type="button"
               onClick={onOpenFullChart}
               title="Open Full Chart & Drawing Tools"
-              className="min-h-[28px] px-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.12] text-[11px] font-medium text-white whitespace-nowrap"
+              className="min-h-[28px] px-2 rounded-lg bg-slate-200/80 hover:bg-slate-300/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.15] border border-slate-300 dark:border-white/[0.12] text-[11px] font-medium text-slate-900 dark:text-white whitespace-nowrap"
             >
               Draw
             </button>
@@ -2169,7 +2447,7 @@ export function TradingChartCanvas({
       >
         {/* Full Drawing Rail */}
         {!compact && (
-          <div className="flex sm:flex-col items-center justify-between sm:justify-start gap-1 p-1.5 border-b sm:border-b-0 sm:border-r border-white/[0.07] bg-[#0B0B0E] overflow-x-auto sm:overflow-y-auto shrink-0 max-h-full">
+          <div className="flex sm:flex-col items-center justify-between sm:justify-start gap-1 p-1.5 border-b sm:border-b-0 sm:border-r border-slate-200 dark:border-white/[0.07] bg-slate-50 dark:bg-[#0B0B0E] overflow-x-auto sm:overflow-y-auto shrink-0 max-h-full">
             <div className="flex sm:flex-col items-center gap-1">
               {tools.map((tool) => {
                 const Icon = tool.icon;
@@ -2190,8 +2468,8 @@ export function TradingChartCanvas({
                     }}
                     className={`h-7 w-7 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
                       active
-                        ? "bg-[#F4F4F5] text-black"
-                        : "text-[#8E8E98] hover:text-white hover:bg-white/[0.06]"
+                        ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black"
+                        : "text-slate-600 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-white/[0.06]"
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
@@ -2200,7 +2478,7 @@ export function TradingChartCanvas({
               })}
             </div>
 
-            <div className="flex sm:flex-col items-center gap-1 sm:mt-auto sm:pt-1.5 sm:border-t sm:border-white/[0.07]">
+            <div className="flex sm:flex-col items-center gap-1 sm:mt-auto sm:pt-1.5 sm:border-t sm:border-slate-200 sm:dark:border-white/[0.07]">
               <button
                 type="button"
                 title="Undo last drawing"
@@ -2217,7 +2495,7 @@ export function TradingChartCanvas({
                     setSelectedDrawingId(null);
                   }
                 }}
-                className="h-7 w-7 rounded-lg flex items-center justify-center text-[#8E8E98] hover:text-white hover:bg-white/[0.06] disabled:opacity-30"
+                className="h-7 w-7 rounded-lg flex items-center justify-center text-slate-600 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-white/[0.06] disabled:opacity-30"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
@@ -2242,10 +2520,10 @@ export function TradingChartCanvas({
                     updateDrawings([]);
                   }
                 }}
-                className={`h-7 w-7 rounded-lg flex items-center justify-center hover:bg-white/[0.06] disabled:opacity-30 ${
+                className={`h-7 w-7 rounded-lg flex items-center justify-center hover:bg-slate-200/70 dark:hover:bg-white/[0.06] disabled:opacity-30 ${
                   selectedDrawingId
-                    ? "text-red-400"
-                    : "text-[#8E8E98] hover:text-red-400"
+                    ? "text-red-500 dark:text-red-400"
+                    : "text-slate-600 dark:text-[#8E8E98] hover:text-red-500 dark:hover:text-red-400"
                 }`}
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -2256,7 +2534,7 @@ export function TradingChartCanvas({
 
         {/* Lightweight-Charts Host + Synced SVG Overlay */}
         <div
-          className={`flex-1 min-w-0 relative bg-black select-none ${
+          className={`flex-1 min-w-0 relative bg-white dark:bg-black select-none ${
             compact ? "h-[240px]" : "min-h-[360px]"
           } ${
             activeTool !== "cursor"
@@ -2275,7 +2553,7 @@ export function TradingChartCanvas({
           />
 
           {/* SVG Drawing Layer */}
-          {!compact && candles.length >= 2 && (
+          {!compact && mergedCandles.length >= 2 && (
             <svg
               ref={svgRef}
               width={Math.max(1, canvasSize.width)}
@@ -2357,11 +2635,11 @@ export function TradingChartCanvas({
                         cx={sx}
                         cy={sy}
                         r={8}
-                        fill="rgba(244,244,245,0.12)"
-                        stroke="rgba(244,244,245,0.55)"
+                        fill={isDark ? "rgba(244,244,245,0.12)" : "rgba(15,23,42,0.10)"}
+                        stroke={isDark ? "rgba(244,244,245,0.55)" : "rgba(15,23,42,0.55)"}
                         strokeWidth={1}
                       />
-                      <circle cx={sx} cy={sy} r={3} fill="#F4F4F5" />
+                      <circle cx={sx} cy={sy} r={3} fill={isDark ? "#F4F4F5" : "#0F172A"} />
                     </g>
                   );
                 })()}
@@ -2382,7 +2660,7 @@ export function TradingChartCanvas({
                   Math.max(12, canvasSize.height - 60)
                 ),
               }}
-              className="absolute z-30 flex items-center gap-1.5 bg-[#0B0B0E] border border-white/25 rounded-xl p-1.5 shadow-xl"
+              className="absolute z-30 flex items-center gap-1.5 bg-white dark:bg-[#0B0B0E] border border-slate-300 dark:border-white/25 rounded-xl p-1.5 shadow-xl"
             >
               <input
                 autoFocus
@@ -2395,11 +2673,11 @@ export function TradingChartCanvas({
                   })
                 }
                 placeholder="Chart note..."
-                className="w-36 bg-black border border-white/[0.1] rounded-lg px-2 py-1 text-xs text-white focus:outline-none"
+                className="w-36 bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.1] rounded-lg px-2 py-1 text-xs text-slate-900 dark:text-white focus:outline-none"
               />
               <button
                 type="submit"
-                className="px-2 py-1 rounded-lg bg-[#F4F4F5] text-black text-[11px] font-semibold"
+                className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black text-[11px] font-semibold"
               >
                 Add
               </button>
@@ -2408,7 +2686,7 @@ export function TradingChartCanvas({
 
           {/* Active Tool Hint */}
           {!compact && activeTool !== "cursor" && (
-            <div className="absolute top-2.5 left-3 z-20 pointer-events-none text-[11px] text-[#E4E4E7] bg-[#0B0B0E]/90 border border-white/[0.14] px-2.5 py-1 rounded-lg">
+            <div className="absolute top-2.5 left-3 z-20 pointer-events-none text-[11px] text-slate-700 dark:text-[#E4E4E7] bg-white/95 dark:bg-[#0B0B0E]/90 border border-slate-200 dark:border-white/[0.14] px-2.5 py-1 rounded-lg shadow-sm">
               {activeTool === "hline" || activeTool === "vline"
                 ? "Click chart to place line (Esc to cancel)"
                 : activeTool === "text"
@@ -2425,8 +2703,8 @@ export function TradingChartCanvas({
 
           {/* Selected Drawing Properties & Color Swatches */}
           {!compact && activeTool === "cursor" && selectedDrawing && (
-            <div className="absolute top-2.5 left-3 z-20 flex items-center gap-2 bg-[#0B0B0E]/95 border border-white/[0.15] px-2.5 py-1 rounded-lg text-[11px]">
-              <span className="text-[#D4D4D8] hidden sm:inline">
+            <div className="absolute top-2.5 left-3 z-20 flex items-center gap-2 bg-white/95 dark:bg-[#0B0B0E]/95 border border-slate-200 dark:border-white/[0.15] px-2.5 py-1 rounded-lg text-[11px] shadow-sm">
+              <span className="text-slate-700 dark:text-[#D4D4D8] hidden sm:inline">
                 Drag handles or body
               </span>
               <div className="flex items-center gap-1">
@@ -2446,8 +2724,8 @@ export function TradingChartCanvas({
                     }
                     className={`w-3.5 h-3.5 rounded-full border ${
                       (selectedDrawing.color || "#E4E4E7") === c.hex
-                        ? "border-white scale-110"
-                        : "border-white/25"
+                        ? "border-slate-900 dark:border-white scale-110"
+                        : "border-slate-300 dark:border-white/25"
                     }`}
                     style={{ backgroundColor: c.hex }}
                   />
@@ -2461,52 +2739,56 @@ export function TradingChartCanvas({
                   );
                   setSelectedDrawingId(null);
                 }}
-                className="text-red-400 hover:text-red-300 font-medium pl-1"
+                className="text-red-600 dark:text-red-400 hover:text-red-500 dark:hover:text-red-300 font-medium pl-1"
               >
                 Delete
               </button>
               <button
                 type="button"
                 onClick={() => setSelectedDrawingId(null)}
-                className="text-[#71717A] hover:text-white"
+                className="text-slate-500 dark:text-[#71717A] hover:text-slate-900 dark:hover:text-white"
               >
                 Done
               </button>
             </div>
           )}
 
-          {/* Non-blocking subtle refresh/error badge when candles are already visible */}
-          {candles.length >= 2 && (loading || error) && (
-            <div className="absolute top-2.5 right-16 z-20 pointer-events-none text-[10px] px-2 py-0.5 rounded-md bg-[#0B0B0E]/90 border border-white/[0.12] text-[#A1A1AA]">
-              {loading ? "Updating candles..." : error}
+          {/* Non-blocking subtle refresh / scroll-back pagination badge when candles are visible */}
+          {mergedCandles.length >= 2 && (loadingEarlier || loading || error) && (
+            <div className="absolute top-2.5 right-16 z-20 pointer-events-none text-[10px] px-2 py-0.5 rounded-md bg-white/95 dark:bg-[#0B0B0E]/90 border border-slate-200 dark:border-white/[0.12] text-slate-600 dark:text-[#A1A1AA] shadow-sm">
+              {loadingEarlier
+                ? "Loading earlier candles..."
+                : loading
+                  ? "Updating candles..."
+                  : error}
             </div>
           )}
 
           {/* Full Overlay ONLY when no candles exist yet */}
-          {candles.length < 2 && (loading || error || candles.length === 0) && (
-            <div className="absolute inset-0 z-30 bg-black/85 backdrop-blur-[2px] flex items-center justify-center p-4 text-center">
+          {mergedCandles.length < 2 && (loading || error || mergedCandles.length === 0) && (
+            <div className="absolute inset-0 z-30 bg-white/85 dark:bg-black/85 backdrop-blur-[2px] flex items-center justify-center p-4 text-center">
               {loading ? (
                 <div className="space-y-2">
-                  <div className="h-1.5 w-28 mx-auto rounded-full bg-white/[0.1] animate-pulse" />
-                  <div className="text-xs text-[#8E8E98]">
+                  <div className="h-1.5 w-28 mx-auto rounded-full bg-slate-200 dark:bg-white/[0.1] animate-pulse" />
+                  <div className="text-xs text-slate-600 dark:text-[#8E8E98]">
                     Loading {symbol} market candles...
                   </div>
                 </div>
               ) : error ? (
                 <div className="space-y-2.5 max-w-xs">
-                  <div className="text-xs text-[#8E8E98]">{error}</div>
+                  <div className="text-xs text-slate-600 dark:text-[#8E8E98]">{error}</div>
                   {onRetry && (
                     <button
                       type="button"
                       onClick={onRetry}
-                      className="min-h-[32px] px-3 rounded-lg bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold"
+                      className="min-h-[32px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold"
                     >
                       Retry
                     </button>
                   )}
                 </div>
               ) : (
-                <div className="text-xs text-[#71717A]">
+                <div className="text-xs text-slate-500 dark:text-[#71717A]">
                   No candle data available for {symbol}.
                 </div>
               )}
@@ -2516,16 +2798,16 @@ export function TradingChartCanvas({
       </div>
 
       {/* Footer Attribution & Range Info */}
-      <div className="px-3 py-1.5 border-t border-white/[0.06] bg-[#0B0B0E] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#71717A] tabular-nums">
+      <div className="px-3 py-1.5 border-t border-slate-200 dark:border-white/[0.06] bg-slate-50 dark:bg-[#0B0B0E] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#71717A] tabular-nums">
         <span>
           {sourceLabel}
-          {!compact && " · Scroll to zoom · Drag to pan"}
+          {!compact && " · Scroll to zoom · Drag left for earlier history"}
         </span>
         <div className="flex items-center gap-2.5">
           {showEma && (
             <span>
-              <span className="text-sky-400">EMA9</span> ·{" "}
-              <span className="text-amber-400">EMA20</span>
+              <span className="text-sky-600 dark:text-sky-400">EMA9</span> ·{" "}
+              <span className="text-amber-600 dark:text-amber-400">EMA20</span>
             </span>
           )}
           {periodStats && (

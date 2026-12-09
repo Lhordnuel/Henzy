@@ -164,6 +164,9 @@ const TIMEFRAME_DAYS: Record<ChartTimeframe, number> = {
   "7D": 7,
   "30D": 30,
   "90D": 90,
+  "1Y": 365,
+  "5Y": 1825,
+  ALL: 9999,
 };
 
 function formatPriceUsd(val: number): string {
@@ -462,7 +465,11 @@ export function FullTradeChatView({
       try {
         const res = await fetchHistoricalOhlc(
           selectedAsset.coinId,
-          TIMEFRAME_DAYS[timeframe]
+          TIMEFRAME_DAYS[timeframe],
+          {
+            symbol: selectedAsset.baseAsset || selectedAsset.symbol,
+            mint: selectedAsset.mint,
+          }
         );
         if (cancelled) return;
         setCandles(res.candles);
@@ -927,26 +934,26 @@ export function FullTradeChatView({
   ];
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-black overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col bg-slate-50 dark:bg-black overflow-hidden transition-colors">
       {/* Mobile Chart/Chat Switcher Bar (< lg) */}
-      <div className="lg:hidden px-3 py-2 border-b border-white/[0.08] bg-[#0B0B0E] flex items-center justify-between gap-2 shrink-0">
+      <div className="lg:hidden px-3 py-2 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0B0B0E] flex items-center justify-between gap-2 shrink-0">
         <button
           type="button"
           onClick={onExitFullView}
-          className="min-h-[34px] px-2.5 rounded-lg bg-white/[0.06] text-xs text-[#E4E4E7] flex items-center gap-1.5 whitespace-nowrap"
+          className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 dark:bg-white/[0.06] text-xs text-slate-800 dark:text-[#E4E4E7] flex items-center gap-1.5 whitespace-nowrap"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
           <span>Back</span>
         </button>
 
-        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-black border border-white/[0.08]">
+        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
           <button
             type="button"
             onClick={() => setMobileFocus("chart")}
             className={`min-h-[30px] px-3 rounded-md text-xs font-medium whitespace-nowrap ${
               mobileFocus === "chart"
-                ? "bg-[#F4F4F5] text-black font-semibold"
-                : "text-[#8E8E98]"
+                ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                : "text-slate-500 dark:text-[#8E8E98]"
             }`}
           >
             Chart &amp; Trade
@@ -956,8 +963,8 @@ export function FullTradeChatView({
             onClick={() => setMobileFocus("chat")}
             className={`min-h-[30px] px-3 rounded-md text-xs font-medium whitespace-nowrap flex items-center justify-center gap-1 ${
               mobileFocus === "chat"
-                ? "bg-[#F4F4F5] text-black font-semibold"
-                : "text-[#8E8E98]"
+                ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                : "text-slate-500 dark:text-[#8E8E98]"
             }`}
           >
             <MessageSquare className="w-3 h-3" />
@@ -978,7 +985,7 @@ export function FullTradeChatView({
           <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
               {tradingFocus === "all" && (
-                <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0B0E] border border-white/[0.1] shrink-0">
+                <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.1] shrink-0">
                   {(
                     [
                       { id: "spot", label: "Solana SPL" },
@@ -992,8 +999,8 @@ export function FullTradeChatView({
                       onClick={() => setSubMode(m.id)}
                       className={`min-h-[28px] px-2 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
                         subMode === m.id
-                          ? "bg-[#F4F4F5] text-black font-semibold"
-                          : "text-[#8E8E98] hover:text-white"
+                          ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                          : "text-slate-500 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
                       }`}
                     >
                       {m.label}
@@ -1012,8 +1019,8 @@ export function FullTradeChatView({
                       onClick={() => setSelectedAsset(asset)}
                       className={`min-h-[32px] px-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                         active
-                          ? "bg-[#F4F4F5] text-black font-semibold"
-                          : "bg-[#0B0B0E] border border-white/[0.08] text-[#A1A1AA] hover:text-white"
+                          ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                          : "bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white"
                       }`}
                     >
                       {asset.symbol}
@@ -1038,12 +1045,12 @@ export function FullTradeChatView({
                       ? "BONK or Solana mint..."
                       : "SOL, JUP, RAY or mint..."
                 }
-                className="flex-1 sm:w-40 min-h-[34px] px-3 rounded-lg bg-[#0B0B0E] border border-white/[0.1] text-xs text-white placeholder:text-[#71717A] focus:outline-none focus:border-white/35"
+                className="flex-1 sm:w-40 min-h-[34px] px-3 rounded-lg bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.1] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#71717A] focus:outline-none focus:border-slate-400 dark:focus:border-white/35"
               />
               <button
                 type="submit"
                 disabled={searching || !searchInput.trim()}
-                className="min-h-[34px] px-3 rounded-lg bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center gap-1 disabled:opacity-40 whitespace-nowrap"
+                className="min-h-[34px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center gap-1 disabled:opacity-40 whitespace-nowrap"
               >
                 {searching ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1057,21 +1064,21 @@ export function FullTradeChatView({
 
           {/* Live Hyperliquid Perp Strip */}
           {subMode === "perps" && activePerpMarket && (
-            <div className="shrink-0 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-[#0B0B0E] border border-white/[0.08] px-3.5 py-2 text-xs tabular-nums">
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] px-3.5 py-2 text-xs tabular-nums">
               <div className="flex items-center gap-4 flex-wrap">
                 <span>
-                  <span className="text-[#71717A] mr-1.5">Mark</span>
-                  <strong className="text-white">
+                  <span className="text-slate-500 dark:text-[#71717A] mr-1.5">Mark</span>
+                  <strong className="text-slate-900 dark:text-white">
                     {formatPriceUsd(activePerpMarket.markPrice)}
                   </strong>
                 </span>
                 <span>
-                  <span className="text-[#71717A] mr-1.5">24h</span>
+                  <span className="text-slate-500 dark:text-[#71717A] mr-1.5">24h</span>
                   <strong
                     className={
                       activePerpMarket.change24hPct >= 0
-                        ? "text-emerald-400"
-                        : "text-red-400"
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-red-600 dark:text-red-400"
                     }
                   >
                     {activePerpMarket.change24hPct >= 0 ? "+" : ""}
@@ -1079,12 +1086,12 @@ export function FullTradeChatView({
                   </strong>
                 </span>
                 <span>
-                  <span className="text-[#71717A] mr-1.5">8h Funding</span>
+                  <span className="text-slate-500 dark:text-[#71717A] mr-1.5">8h Funding</span>
                   <strong
                     className={
                       activePerpMarket.fundingRate8hPct >= 0
-                        ? "text-emerald-400"
-                        : "text-red-400"
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-red-600 dark:text-red-400"
                     }
                   >
                     {activePerpMarket.fundingRate8hPct >= 0 ? "+" : ""}
@@ -1092,13 +1099,13 @@ export function FullTradeChatView({
                   </strong>
                 </span>
                 <span>
-                  <span className="text-[#71717A] mr-1.5">Open Interest</span>
-                  <strong className="text-white">
+                  <span className="text-slate-500 dark:text-[#71717A] mr-1.5">Open Interest</span>
+                  <strong className="text-slate-900 dark:text-white">
                     {formatCompactUsd(activePerpMarket.openInterestUsd)}
                   </strong>
                 </span>
               </div>
-              <span className="text-[11px] text-[#71717A]">
+              <span className="text-[11px] text-slate-500 dark:text-[#71717A]">
                 Jupiter Perps Paper · Live Mark &amp; Funding
               </span>
             </div>
@@ -1110,6 +1117,7 @@ export function FullTradeChatView({
               coinId={selectedAsset.coinId}
               symbol={selectedAsset.symbol}
               name={selectedAsset.name}
+              mint={selectedAsset.mint}
               candles={candles}
               timeframe={timeframe}
               onTimeframeChange={setTimeframe}
@@ -1123,9 +1131,9 @@ export function FullTradeChatView({
           </div>
 
           {/* Bottom Paper Trading & Positions Dock */}
-          <div className="shrink-0 rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-3.5 space-y-3">
+          <div className="shrink-0 rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-black border border-white/[0.08]">
+              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
                 {dockTabs.map((t) => (
                   <button
                     key={t.id}
@@ -1133,8 +1141,8 @@ export function FullTradeChatView({
                     onClick={() => setDockTab(t.id)}
                     className={`min-h-[30px] px-3 rounded-md text-xs font-medium whitespace-nowrap ${
                       dockTab === t.id
-                        ? "bg-[#F4F4F5] text-black font-semibold"
-                        : "text-[#8E8E98] hover:text-white"
+                        ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                        : "text-slate-500 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
                     }`}
                   >
                     {t.label}
@@ -1143,16 +1151,16 @@ export function FullTradeChatView({
               </div>
 
               <div className="flex items-center gap-3 text-xs tabular-nums">
-                <span className="text-[#8E8E98]">
+                <span className="text-slate-500 dark:text-[#8E8E98]">
                   Cash{" "}
-                  <strong className="text-white">
+                  <strong className="text-slate-900 dark:text-white">
                     ${currentCash.toLocaleString(undefined, { maximumFractionDigits: 0 })}
                   </strong>
                 </span>
                 <button
                   type="button"
                   onClick={handleAskHenzyAboutChart}
-                  className="min-h-[32px] px-3 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.1] text-xs font-medium text-white flex items-center gap-1.5 whitespace-nowrap"
+                  className="min-h-[32px] px-3 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.07] dark:hover:bg-white/[0.13] border border-slate-200 dark:border-white/[0.1] text-xs font-medium text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <Sparkles className="w-3 h-3" />
                   <span>Ask Henzy About Setup</span>
@@ -1167,7 +1175,7 @@ export function FullTradeChatView({
                   <div className="md:col-span-4 flex items-center gap-2">
                     {subMode === "perps" ? (
                       <>
-                        <div className="grid grid-cols-2 gap-0.5 p-0.5 rounded-lg bg-black border border-white/[0.08] flex-1">
+                        <div className="grid grid-cols-2 gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08] flex-1">
                           {(["long", "short"] as const).map((d) => (
                             <button
                               key={d}
@@ -1179,16 +1187,16 @@ export function FullTradeChatView({
                               className={`min-h-[34px] rounded-md text-[11px] font-semibold uppercase ${
                                 perpDirection === d
                                   ? d === "long"
-                                    ? "bg-emerald-500/20 text-emerald-300"
-                                    : "bg-red-500/20 text-red-300"
-                                  : "text-[#71717A]"
+                                    ? "bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                                    : "bg-red-500/15 dark:bg-red-500/20 text-red-700 dark:text-red-300"
+                                  : "text-slate-500 dark:text-[#71717A]"
                               }`}
                             >
                               {d}
                             </button>
                           ))}
                         </div>
-                        <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-black border border-white/[0.08]">
+                        <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
                           {[2, 3, 5, 10].map((lev) => (
                             <button
                               key={lev}
@@ -1199,8 +1207,8 @@ export function FullTradeChatView({
                               }}
                               className={`min-h-[34px] px-2 rounded-md text-[11px] font-semibold ${
                                 perpLeverage === lev
-                                  ? "bg-[#F4F4F5] text-black"
-                                  : "text-[#71717A] hover:text-white"
+                                  ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black"
+                                  : "text-slate-500 dark:text-[#71717A] hover:text-slate-900 dark:hover:text-white"
                               }`}
                             >
                               {lev}x
@@ -1210,14 +1218,14 @@ export function FullTradeChatView({
                       </>
                     ) : (
                       <>
-                        <span className="px-2.5 py-2 rounded-lg bg-black border border-white/[0.08] text-[11px] font-medium text-[#D4D4D8] whitespace-nowrap">
+                        <span className="px-2.5 py-2 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08] text-[11px] font-medium text-slate-700 dark:text-[#D4D4D8] whitespace-nowrap">
                           {effectiveVenue === "jupiter_sim"
                             ? "Jupiter"
                             : isAlpacaSupported
                               ? "Alpaca"
                               : "CG Solana"}
                         </span>
-                        <div className="grid grid-cols-2 gap-0.5 p-0.5 rounded-lg bg-black border border-white/[0.08] flex-1">
+                        <div className="grid grid-cols-2 gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08] flex-1">
                           {(["buy", "sell"] as const).map((s) => (
                             <button
                               key={s}
@@ -1229,9 +1237,9 @@ export function FullTradeChatView({
                               className={`min-h-[34px] rounded-md text-[11px] font-semibold uppercase ${
                                 side === s
                                   ? s === "buy"
-                                    ? "bg-emerald-500/20 text-emerald-300"
-                                    : "bg-red-500/20 text-red-300"
-                                  : "text-[#71717A]"
+                                    ? "bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                                    : "bg-red-500/15 dark:bg-red-500/20 text-red-700 dark:text-red-300"
+                                  : "text-slate-500 dark:text-[#71717A]"
                               }`}
                             >
                               {s}
@@ -1244,7 +1252,7 @@ export function FullTradeChatView({
 
                   {/* USD Amount + Presets */}
                   <div className="md:col-span-4">
-                    <div className="flex items-center justify-between text-[11px] text-[#71717A] mb-1 tabular-nums">
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-[#71717A] mb-1 tabular-nums">
                       <span>
                         {subMode === "perps"
                           ? `Notional $${perpNotional.toLocaleString()} · Liq ${estPerpLiq > 0 ? formatPriceUsd(estPerpLiq) : "—"}`
@@ -1270,7 +1278,7 @@ export function FullTradeChatView({
                                 setMandateResult(null);
                                 setJupQuote(null);
                               }}
-                              className="text-emerald-400 hover:text-emerald-300 font-medium"
+                              className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 dark:hover:text-emerald-300 font-medium"
                             >
                               Max
                             </button>
@@ -1286,7 +1294,7 @@ export function FullTradeChatView({
                               setMandateResult(null);
                               setJupQuote(null);
                             }}
-                            className="text-[#A1A1AA] hover:text-white"
+                            className="text-slate-500 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white"
                           >
                             {pct}%
                           </button>
@@ -1303,7 +1311,7 @@ export function FullTradeChatView({
                         setMandateResult(null);
                         setJupQuote(null);
                       }}
-                      className="w-full min-h-[38px] px-3 rounded-lg bg-black border border-white/[0.1] text-xs font-medium text-white tabular-nums focus:outline-none focus:border-white/35"
+                      className="w-full min-h-[38px] px-3 rounded-lg bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.1] text-xs font-medium text-slate-900 dark:text-white tabular-nums focus:outline-none focus:border-slate-400 dark:focus:border-white/35"
                     />
                   </div>
 
@@ -1314,7 +1322,7 @@ export function FullTradeChatView({
                         type="button"
                         onClick={handleConfirmPaperOrder}
                         disabled={executing}
-                        className="w-full min-h-[38px] px-4 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-black text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                        className="w-full min-h-[38px] px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 dark:bg-emerald-400 dark:hover:bg-emerald-300 text-white dark:text-black text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
                       >
                         {executing && (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1330,7 +1338,7 @@ export function FullTradeChatView({
                         type="button"
                         onClick={handleCheckAndStage}
                         disabled={checking || amountUsd <= 0}
-                        className="w-full min-h-[38px] px-4 rounded-lg bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
+                        className="w-full min-h-[38px] px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
                       >
                         {checking && (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1349,33 +1357,33 @@ export function FullTradeChatView({
                   <div
                     className={`rounded-xl px-3 py-2 border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
                       safetyCheck.verdict === "SAFE"
-                        ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-100"
+                        ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-900 dark:text-emerald-100"
                         : safetyCheck.verdict === "CAUTION"
-                          ? "bg-amber-500/10 border-amber-500/30 text-amber-100"
-                          : "bg-red-500/10 border-red-500/30 text-red-200"
+                          ? "bg-amber-500/10 border-amber-500/30 text-amber-900 dark:text-amber-100"
+                          : "bg-red-500/10 border-red-500/30 text-red-900 dark:text-red-200"
                     }`}
                   >
                     <div className="flex items-center gap-1.5 font-semibold">
                       {safetyCheck.verdict === "SAFE" ? (
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                       ) : safetyCheck.verdict === "CAUTION" ? (
-                        <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300 shrink-0" />
                       ) : (
-                        <XCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                        <XCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
                       )}
                       <span>{safetyCheck.verdictLabel}</span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#D4D4D8]">
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-700 dark:text-[#D4D4D8]">
                       {safetyCheck.checks.slice(0, 4).map((c) => (
                         <span key={c.label}>
                           {c.label}:{" "}
                           <strong
                             className={
                               c.status === "pass"
-                                ? "text-emerald-400"
+                                ? "text-emerald-600 dark:text-emerald-400"
                                 : c.status === "warn"
-                                  ? "text-amber-300"
-                                  : "text-red-400"
+                                  ? "text-amber-600 dark:text-amber-300"
+                                  : "text-red-600 dark:text-red-400"
                             }
                           >
                             {c.status.toUpperCase()}
@@ -1390,8 +1398,8 @@ export function FullTradeChatView({
                   <div
                     className={`rounded-xl px-3 py-2.5 border text-xs flex flex-wrap items-center justify-between gap-2 ${
                       mandateResult.pass
-                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-200"
-                        : "bg-red-500/10 border-red-500/30 text-red-200"
+                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-900 dark:text-emerald-200"
+                        : "bg-red-500/10 border-red-500/30 text-red-900 dark:text-red-200"
                     }`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
@@ -1412,7 +1420,7 @@ export function FullTradeChatView({
                             setAmountUsd(mandateResult.suggested_amount_usd);
                             setMandateResult(null);
                           }}
-                          className="px-2.5 py-1 rounded-md bg-white/[0.1] hover:bg-white/[0.16] text-white text-[11px] font-medium whitespace-nowrap"
+                          className="px-2.5 py-1 rounded-md bg-slate-900/10 hover:bg-slate-900/15 dark:bg-white/[0.1] dark:hover:bg-white/[0.16] text-slate-900 dark:text-white text-[11px] font-medium whitespace-nowrap"
                         >
                           Resize to ${mandateResult.suggested_amount_usd}
                         </button>
@@ -1421,12 +1429,12 @@ export function FullTradeChatView({
                 )}
 
                 {orderNotice && (
-                  <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 text-xs text-emerald-300">
+                  <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300">
                     {orderNotice}
                   </div>
                 )}
                 {orderError && (
-                  <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3 py-2 text-xs text-red-300">
+                  <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3 py-2 text-xs text-red-700 dark:text-red-300">
                     {orderError}
                   </div>
                 )}
@@ -1436,14 +1444,14 @@ export function FullTradeChatView({
             {dockTab === "positions" && (
               <div className="space-y-1.5 max-h-36 overflow-y-auto">
                 {!portfolioSnap || portfolioSnap.positions.length === 0 ? (
-                  <div className="text-xs text-[#71717A] py-2">
+                  <div className="text-xs text-slate-500 dark:text-[#71717A] py-2">
                     No open paper positions yet. Check mandate and place a paper trade above.
                   </div>
                 ) : (
                   portfolioSnap.positions.map((pos) => (
                     <div
                       key={`${pos.coin_id}_${pos.venue || "spot"}_${pos.direction || "long"}`}
-                      className="w-full rounded-xl bg-black border border-white/[0.06] hover:border-white/20 px-3 py-2 flex items-center justify-between gap-2 text-xs tabular-nums transition-colors"
+                      className="w-full rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.06] hover:border-slate-300 dark:hover:border-white/20 px-3 py-2 flex items-center justify-between gap-2 text-xs tabular-nums transition-colors"
                     >
                       <button
                         type="button"
@@ -1478,21 +1486,21 @@ export function FullTradeChatView({
                         }}
                         className="text-left flex-1 min-w-0"
                       >
-                        <span className="font-semibold text-white">
+                        <span className="font-semibold text-slate-900 dark:text-white">
                           {pos.symbol}
                         </span>
                         {pos.venue === "perp_sim" && (
                           <span
                             className={`ml-1.5 text-[10px] font-semibold px-1.5 py-0.5 rounded ${
                               pos.direction === "short"
-                                ? "bg-red-500/20 text-red-300"
-                                : "bg-emerald-500/20 text-emerald-300"
+                                ? "bg-red-500/15 dark:bg-red-500/20 text-red-700 dark:text-red-300"
+                                : "bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
                             }`}
                           >
                             {(pos.direction || "long").toUpperCase()} {pos.leverage || 1}x
                           </span>
                         )}{" "}
-                        <span className="text-[#71717A]">
+                        <span className="text-slate-500 dark:text-[#71717A]">
                           {pos.qty.toLocaleString(undefined, {
                             maximumFractionDigits: 4,
                           })}{" "}
@@ -1503,14 +1511,14 @@ export function FullTradeChatView({
                         </span>
                       </button>
                       <div className="flex items-center gap-2.5 shrink-0">
-                        <span className="text-white">
+                        <span className="text-slate-900 dark:text-white">
                           ${pos.amount_usd.toFixed(0)}
                         </span>
                         <span
                           className={
                             pos.unrealized_pnl_pct >= 0
-                              ? "text-emerald-400 font-medium"
-                              : "text-red-400 font-medium"
+                              ? "text-emerald-600 dark:text-emerald-400 font-medium"
+                              : "text-red-600 dark:text-red-400 font-medium"
                           }
                         >
                           {pos.unrealized_pnl_pct >= 0 ? "+" : ""}
@@ -1531,7 +1539,7 @@ export function FullTradeChatView({
                                 pos.current_price
                               )
                             }
-                            className="min-h-[26px] px-2 rounded-md bg-white/[0.1] hover:bg-white/[0.18] text-[11px] font-medium text-white"
+                            className="min-h-[26px] px-2 rounded-md bg-slate-200 hover:bg-slate-300 dark:bg-white/[0.1] dark:hover:bg-white/[0.18] text-[11px] font-medium text-slate-900 dark:text-white"
                           >
                             {closingKey === `${pos.coin_id}_${pos.direction}`
                               ? "..."
@@ -1548,37 +1556,37 @@ export function FullTradeChatView({
             {dockTab === "research" && (
               <div className="text-xs">
                 {memeLoading ? (
-                  <div className="flex items-center gap-2 text-[#8E8E98] py-2">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
+                  <div className="flex items-center gap-2 text-slate-500 dark:text-[#8E8E98] py-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-900 dark:text-white" />
                     <span>Running CoinGecko + DexScreener + Jupiter safety scan...</span>
                   </div>
                 ) : memeError ? (
-                  <div className="text-red-300">{memeError}</div>
+                  <div className="text-red-600 dark:text-red-300">{memeError}</div>
                 ) : (
                   memeReport && (
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex flex-wrap items-center gap-4 tabular-nums">
+                      <div className="flex flex-wrap items-center gap-4 tabular-nums text-slate-600 dark:text-[#A1A1AA]">
                         <span>
                           Liq:{" "}
-                          <strong className="text-white">
+                          <strong className="text-slate-900 dark:text-white">
                             {formatCompactUsd(memeReport.liquidityUsd)}
                           </strong>
                         </span>
                         <span>
                           24h Vol:{" "}
-                          <strong className="text-white">
+                          <strong className="text-slate-900 dark:text-white">
                             {formatCompactUsd(memeReport.volume24hUsd)}
                           </strong>
                         </span>
                         <span>
                           1h Flow:{" "}
-                          <strong className="text-white">
+                          <strong className="text-slate-900 dark:text-white">
                             {memeReport.txns1h.buys}B/{memeReport.txns1h.sells}S
                           </strong>
                         </span>
                         <span>
                           Jup $500:{" "}
-                          <strong className="text-white">
+                          <strong className="text-slate-900 dark:text-white">
                             {memeReport.jupiterImpact500Pct ?? "—"}%
                           </strong>
                         </span>
@@ -1586,8 +1594,8 @@ export function FullTradeChatView({
                       <span
                         className={`font-semibold inline-flex items-center gap-1 ${
                           memeReport.verdict === "CONSIDER_STARTER"
-                            ? "text-emerald-400"
-                            : "text-amber-300"
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-amber-600 dark:text-amber-300"
                         }`}
                       >
                         {memeReport.verdict === "CONSIDER_STARTER" ? (
@@ -1615,7 +1623,7 @@ export function FullTradeChatView({
 
         {/* RIGHT: FULL HENZY COACH CHAT */}
         <div
-          className={`min-h-0 lg:border-l lg:border-white/[0.08] flex-col ${
+          className={`min-h-0 lg:border-l lg:border-slate-200 lg:dark:border-white/[0.08] flex-col ${
             mobileFocus === "chat" ? "flex" : "hidden lg:flex"
           }`}
         >

@@ -156,6 +156,9 @@ const TIMEFRAME_DAYS: Record<ChartTimeframe, number> = {
   "7D": 7,
   "30D": 30,
   "90D": 90,
+  "1Y": 365,
+  "5Y": 1825,
+  ALL: 9999,
 };
 
 function formatCompactUsd(val: number): string {
@@ -387,7 +390,10 @@ export function TradeDeskPanel({
       setChartError(null);
       try {
         const days = TIMEFRAME_DAYS[timeframe];
-        const res = await fetchHistoricalOhlc(selectedAsset.coinId, days);
+        const res = await fetchHistoricalOhlc(selectedAsset.coinId, days, {
+          symbol: selectedAsset.baseAsset || selectedAsset.symbol,
+          mint: selectedAsset.mint,
+        });
         if (cancelled) return;
 
         setChartCandles(res.candles);
@@ -832,7 +838,7 @@ export function TradeDeskPanel({
     <div className="space-y-3.5">
       {/* Sub-mode switcher ONLY when user trades All Markets */}
       {tradingFocus === "all" && (
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#0B0B0E] border border-white/[0.08]">
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08]">
           {(
             [
               { id: "spot", label: "Solana SPL" },
@@ -846,8 +852,8 @@ export function TradeDeskPanel({
               onClick={() => setSubMode(m.id)}
               className={`min-h-[32px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                 subMode === m.id
-                  ? "bg-[#F4F4F5] text-black font-semibold"
-                  : "text-[#8E8E98] hover:text-white"
+                  ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                  : "text-slate-500 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
               }`}
             >
               {m.label}
@@ -870,12 +876,12 @@ export function TradeDeskPanel({
                   ? "Load meme ticker or Solana mint..."
                   : "Load SPL ticker or Solana mint (SOL, JUP, RAY)..."
             }
-            className="flex-1 min-h-[40px] px-3.5 rounded-xl bg-[#0B0B0E] border border-white/[0.1] text-xs text-white placeholder:text-[#71717A] focus:outline-none focus:border-white/35"
+            className="flex-1 min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.1] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#71717A] focus:outline-none focus:border-slate-400 dark:focus:border-white/35"
           />
           <button
             type="submit"
             disabled={searching || !searchInput.trim()}
-            className="min-h-[40px] px-3.5 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap shrink-0"
+            className="min-h-[40px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap shrink-0"
           >
             {searching ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -897,8 +903,8 @@ export function TradeDeskPanel({
                   onClick={() => setSelectedAsset(asset)}
                   className={`min-h-[34px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     active
-                      ? "bg-[#F4F4F5] text-black font-semibold"
-                      : "bg-[#0B0B0E] border border-white/[0.08] text-[#A1A1AA] hover:text-white"
+                      ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                      : "bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white"
                   }`}
                 >
                   {asset.symbol}
@@ -911,7 +917,7 @@ export function TradeDeskPanel({
               type="button"
               onClick={onOpenFullChart}
               title="Open Full Chart, Drawing Tools & Chat"
-              className="min-h-[34px] px-2.5 rounded-lg bg-[#0B0B0E] hover:bg-white/[0.08] border border-white/[0.12] text-[11px] font-medium text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="min-h-[34px] px-2.5 rounded-lg bg-white hover:bg-slate-100 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] border border-slate-200 dark:border-white/[0.12] text-[11px] font-medium text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Maximize2 className="w-3 h-3" />
               <span>Full Chart</span>
@@ -922,16 +928,16 @@ export function TradeDeskPanel({
 
       {/* Hyperliquid Live Perp Telemetry Strip */}
       {subMode === "perps" && activePerpMarket && (
-        <div className="grid grid-cols-3 gap-2 rounded-xl bg-[#0B0B0E] border border-white/[0.08] p-2.5 text-[11px] tabular-nums">
+        <div className="grid grid-cols-3 gap-2 rounded-xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-2.5 text-[11px] tabular-nums">
           <div>
-            <span className="text-[#71717A] block">Mark / 24h</span>
-            <span className="text-white font-semibold">
+            <span className="text-slate-500 dark:text-[#71717A] block">Mark / 24h</span>
+            <span className="text-slate-900 dark:text-white font-semibold">
               {formatPriceUsd(activePerpMarket.markPrice)}{" "}
               <span
                 className={
                   activePerpMarket.change24hPct >= 0
-                    ? "text-emerald-400"
-                    : "text-red-400"
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : "text-red-600 dark:text-red-400"
                 }
               >
                 {activePerpMarket.change24hPct >= 0 ? "+" : ""}
@@ -940,12 +946,12 @@ export function TradeDeskPanel({
             </span>
           </div>
           <div>
-            <span className="text-[#71717A] block">8h Funding</span>
+            <span className="text-slate-500 dark:text-[#71717A] block">8h Funding</span>
             <span
               className={`font-semibold ${
                 activePerpMarket.fundingRate8hPct >= 0
-                  ? "text-emerald-400"
-                  : "text-red-400"
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : "text-red-600 dark:text-red-400"
               }`}
             >
               {activePerpMarket.fundingRate8hPct >= 0 ? "+" : ""}
@@ -953,8 +959,8 @@ export function TradeDeskPanel({
             </span>
           </div>
           <div>
-            <span className="text-[#71717A] block">Open Interest</span>
-            <span className="text-white font-semibold">
+            <span className="text-slate-500 dark:text-[#71717A] block">Open Interest</span>
+            <span className="text-slate-900 dark:text-white font-semibold">
               {formatCompactUsd(activePerpMarket.openInterestUsd)}
             </span>
           </div>
@@ -966,6 +972,7 @@ export function TradeDeskPanel({
         coinId={selectedAsset.coinId}
         symbol={selectedAsset.symbol}
         name={selectedAsset.name}
+        mint={selectedAsset.mint}
         candles={chartCandles}
         points={[]}
         timeframe={timeframe}
@@ -980,9 +987,9 @@ export function TradeDeskPanel({
 
       {/* Open Position Context Bar if holding */}
       {openPos && (
-        <div className="rounded-xl bg-[#0B0B0E] border border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs tabular-nums">
-          <div className="text-[#8E8E98] min-w-0">
-            <span className="text-white font-medium">
+        <div className="rounded-xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs tabular-nums">
+          <div className="text-slate-500 dark:text-[#8E8E98] min-w-0">
+            <span className="text-slate-900 dark:text-white font-medium">
               {openPos.venue === "perp_sim"
                 ? `${(openPos.direction || "long").toUpperCase()} ${openPos.leverage || 1}x ${openPos.symbol}`
                 : `${openPos.qty.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${openPos.symbol}`}
@@ -996,8 +1003,8 @@ export function TradeDeskPanel({
             <span
               className={
                 openPos.unrealized_pnl_pct >= 0
-                  ? "text-emerald-400 font-semibold"
-                  : "text-red-400 font-semibold"
+                  ? "text-emerald-600 dark:text-emerald-400 font-semibold"
+                  : "text-red-600 dark:text-red-400 font-semibold"
               }
             >
               {openPos.unrealized_pnl_pct >= 0 ? "+" : ""}
@@ -1018,7 +1025,7 @@ export function TradeDeskPanel({
                     openPos.current_price
                   )
                 }
-                className="min-h-[26px] px-2 rounded-md bg-white/[0.1] hover:bg-white/[0.18] text-[11px] font-medium text-white"
+                className="min-h-[26px] px-2 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.1] dark:hover:bg-white/[0.18] text-[11px] font-medium text-slate-900 dark:text-white"
               >
                 {closingKey === `${openPos.coin_id}_${openPos.direction}`
                   ? "..."
@@ -1031,7 +1038,7 @@ export function TradeDeskPanel({
 
       {/* Section Switcher: Ticket, Pre-Swap Safety Scan, Solana Radar */}
       <div
-        className={`grid gap-1 p-1 rounded-xl bg-[#0B0B0E] border border-white/[0.08] ${
+        className={`grid gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] ${
           subMode === "memes" || selectedAsset.mint ? "grid-cols-3" : "grid-cols-2"
         }`}
       >
@@ -1040,8 +1047,8 @@ export function TradeDeskPanel({
           onClick={() => setSection("ticket")}
           className={`min-h-[36px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
             section === "ticket"
-              ? "bg-[#F4F4F5] text-black font-semibold"
-              : "text-[#8E8E98] hover:text-white"
+              ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+              : "text-slate-500 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
           }`}
         >
           {subMode === "perps"
@@ -1056,8 +1063,8 @@ export function TradeDeskPanel({
             onClick={() => setSection("research")}
             className={`min-h-[36px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
               section === "research"
-                ? "bg-[#F4F4F5] text-black font-semibold"
-                : "text-[#8E8E98] hover:text-white"
+                ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                : "text-slate-500 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
             }`}
           >
             Safety &amp; DEX Scan
@@ -1068,8 +1075,8 @@ export function TradeDeskPanel({
           onClick={() => setSection("radar")}
           className={`min-h-[36px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
             section === "radar"
-              ? "bg-[#F4F4F5] text-black font-semibold"
-              : "text-[#8E8E98] hover:text-white"
+              ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+              : "text-slate-500 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
           }`}
         >
           Solana Radar
@@ -1078,10 +1085,10 @@ export function TradeDeskPanel({
 
       {/* ORDER TICKET */}
       {section === "ticket" && (
-        <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-3.5">
+        <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-3.5">
           {/* Venue Label + Side/Direction Toggle */}
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-[#D4D4D8] px-2.5 py-1 rounded-lg bg-black border border-white/[0.08]">
+            <span className="text-[11px] font-semibold text-slate-700 dark:text-[#D4D4D8] px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
               {subMode === "perps"
                 ? "Jupiter Perps Paper (Live Mark & Funding)"
                 : effectiveVenue === "jupiter_sim"
@@ -1092,7 +1099,7 @@ export function TradeDeskPanel({
             </span>
 
             {subMode === "perps" ? (
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black border border-white/[0.08]">
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
                 {(["long", "short"] as const).map((d) => (
                   <button
                     key={d}
@@ -1104,9 +1111,9 @@ export function TradeDeskPanel({
                     className={`min-h-[30px] px-3 rounded-lg text-[11px] font-semibold uppercase ${
                       perpDirection === d
                         ? d === "long"
-                          ? "bg-emerald-500/20 text-emerald-300"
-                          : "bg-red-500/20 text-red-300"
-                        : "text-[#71717A]"
+                          ? "bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                          : "bg-red-500/15 dark:bg-red-500/20 text-red-700 dark:text-red-300"
+                        : "text-slate-500 dark:text-[#71717A]"
                     }`}
                   >
                     {d}
@@ -1114,7 +1121,7 @@ export function TradeDeskPanel({
                 ))}
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black border border-white/[0.08]">
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
                 {(["buy", "sell"] as const).map((s) => (
                   <button
                     key={s}
@@ -1126,9 +1133,9 @@ export function TradeDeskPanel({
                     className={`min-h-[30px] px-3 rounded-lg text-[11px] font-semibold uppercase ${
                       side === s
                         ? s === "buy"
-                          ? "bg-emerald-500/20 text-emerald-300"
-                          : "bg-red-500/20 text-red-300"
-                        : "text-[#71717A]"
+                          ? "bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                          : "bg-red-500/15 dark:bg-red-500/20 text-red-700 dark:text-red-300"
+                        : "text-slate-500 dark:text-[#71717A]"
                     }`}
                   >
                     {s}
@@ -1139,15 +1146,15 @@ export function TradeDeskPanel({
           </div>
 
           {subMode === "spot" && alpacaStatus && (
-            <div className="text-[11px] text-[#71717A]">{alpacaStatus.note}</div>
+            <div className="text-[11px] text-slate-500 dark:text-[#71717A]">{alpacaStatus.note}</div>
           )}
 
           {/* Leverage selector for Perps */}
           {subMode === "perps" && (
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] text-[#8E8E98]">
+              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-[#8E8E98]">
                 <span>Leverage</span>
-                <span className="text-white font-semibold tabular-nums">
+                <span className="text-slate-900 dark:text-white font-semibold tabular-nums">
                   {perpLeverage}x
                 </span>
               </div>
@@ -1162,8 +1169,8 @@ export function TradeDeskPanel({
                     }}
                     className={`min-h-[32px] rounded-lg text-xs font-semibold border transition-colors ${
                       perpLeverage === lev
-                        ? "bg-[#F4F4F5] text-black border-[#F4F4F5]"
-                        : "bg-black text-[#8E8E98] border-white/[0.08] hover:text-white"
+                        ? "bg-slate-900 text-white border-slate-900 dark:bg-[#F4F4F5] dark:text-black dark:border-[#F4F4F5]"
+                        : "bg-slate-50 dark:bg-black text-slate-600 dark:text-[#8E8E98] border-slate-200 dark:border-white/[0.08] hover:text-slate-900 dark:hover:text-white"
                     }`}
                   >
                     {lev}x
@@ -1175,7 +1182,7 @@ export function TradeDeskPanel({
 
           {/* Amount Input + % Cash Presets */}
           <div>
-            <div className="flex items-center justify-between text-[11px] text-[#8E8E98] mb-1.5 tabular-nums">
+            <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-[#8E8E98] mb-1.5 tabular-nums">
               <span>
                 {subMode === "perps" ? "Margin Collateral (USD)" : "Size (USD)"} ·
                 Cash ${currentCash.toFixed(0)}
@@ -1189,7 +1196,7 @@ export function TradeDeskPanel({
                       setMandateResult(null);
                       setJupQuote(null);
                     }}
-                    className="text-[11px] text-emerald-400 hover:text-emerald-300 font-medium"
+                    className="text-[11px] text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 dark:hover:text-emerald-300 font-medium"
                   >
                     Max
                   </button>
@@ -1205,7 +1212,7 @@ export function TradeDeskPanel({
                       setMandateResult(null);
                       setJupQuote(null);
                     }}
-                    className="text-[11px] text-[#A1A1AA] hover:text-white font-medium"
+                    className="text-[11px] text-slate-500 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white font-medium"
                   >
                     {pct}%
                   </button>
@@ -1222,23 +1229,23 @@ export function TradeDeskPanel({
                 setMandateResult(null);
                 setJupQuote(null);
               }}
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-black border border-white/[0.1] text-sm font-medium text-white tabular-nums focus:outline-none focus:border-white/35"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.1] text-sm font-medium text-slate-900 dark:text-white tabular-nums focus:outline-none focus:border-slate-400 dark:focus:border-white/35"
             />
           </div>
 
           {/* Order Math Preview */}
-          <div className="rounded-xl bg-black border border-white/[0.06] p-3 space-y-1.5 text-xs tabular-nums">
+          <div className="rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.06] p-3 space-y-1.5 text-xs tabular-nums">
             {subMode === "perps" ? (
               <>
                 <div className="flex justify-between">
-                  <span className="text-[#71717A]">Notional Exposure</span>
-                  <span className="text-white font-medium">
+                  <span className="text-slate-500 dark:text-[#71717A]">Notional Exposure</span>
+                  <span className="text-slate-900 dark:text-white font-medium">
                     ${perpNotional.toLocaleString()} ({perpLeverage}x)
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[#71717A]">Est. Size / Liq Price</span>
-                  <span className="text-[#D4D4D8]">
+                  <span className="text-slate-500 dark:text-[#71717A]">Est. Size / Liq Price</span>
+                  <span className="text-slate-700 dark:text-[#D4D4D8]">
                     {estUnits > 0 ? estUnits.toFixed(4) : "—"} · Liq{" "}
                     {estPerpLiq > 0 ? formatPriceUsd(estPerpLiq) : "—"}
                   </span>
@@ -1247,8 +1254,8 @@ export function TradeDeskPanel({
             ) : (
               <>
                 <div className="flex justify-between">
-                  <span className="text-[#71717A]">Est. Quantity</span>
-                  <span className="text-white font-medium">
+                  <span className="text-slate-500 dark:text-[#71717A]">Est. Quantity</span>
+                  <span className="text-slate-900 dark:text-white font-medium">
                     {subMode === "memes" && jupQuote
                       ? `${jupQuote.outAmountUi.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${selectedAsset.symbol}`
                       : estUnits > 0
@@ -1257,8 +1264,8 @@ export function TradeDeskPanel({
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[#71717A]">Fee + Est. Slippage</span>
-                  <span className="text-[#D4D4D8]">
+                  <span className="text-slate-500 dark:text-[#71717A]">Fee + Est. Slippage</span>
+                  <span className="text-slate-700 dark:text-[#D4D4D8]">
                     0.1% +{" "}
                     {subMode === "memes" && jupQuote
                       ? `${jupQuote.priceImpactPct}% Jupiter`
@@ -1273,7 +1280,7 @@ export function TradeDeskPanel({
             type="button"
             onClick={handleCheckAndStage}
             disabled={checking || amountUsd <= 0}
-            className="w-full min-h-[44px] rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-40 whitespace-nowrap"
+            className="w-full min-h-[44px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-40 whitespace-nowrap"
           >
             {checking && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             <span>
@@ -1287,20 +1294,20 @@ export function TradeDeskPanel({
             <div
               className={`rounded-xl p-3 border text-xs space-y-2 ${
                 safetyCheck.verdict === "SAFE"
-                  ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-100"
+                  ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-900 dark:text-emerald-100"
                   : safetyCheck.verdict === "CAUTION"
-                    ? "bg-amber-500/10 border-amber-500/30 text-amber-100"
-                    : "bg-red-500/10 border-red-500/30 text-red-200"
+                    ? "bg-amber-500/10 border-amber-500/30 text-amber-900 dark:text-amber-100"
+                    : "bg-red-500/10 border-red-500/30 text-red-900 dark:text-red-200"
               }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="font-semibold flex items-center gap-1.5">
                   {safetyCheck.verdict === "SAFE" ? (
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   ) : safetyCheck.verdict === "CAUTION" ? (
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300 shrink-0" />
                   ) : (
-                    <XCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                    <XCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
                   )}
                   <span>Pre-Swap Safety · {safetyCheck.verdictLabel}</span>
                 </div>
@@ -1309,23 +1316,23 @@ export function TradeDeskPanel({
                 {safetyCheck.checks.map((chk) => (
                   <div
                     key={chk.label}
-                    className="rounded-lg bg-black/50 border border-white/[0.06] px-2 py-1.5"
+                    className="rounded-lg bg-white/80 dark:bg-black/50 border border-slate-200/80 dark:border-white/[0.06] px-2 py-1.5"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[#A1A1AA]">{chk.label}</span>
+                      <span className="text-slate-500 dark:text-[#A1A1AA]">{chk.label}</span>
                       <span
                         className={
                           chk.status === "pass"
-                            ? "text-emerald-400 font-semibold uppercase text-[10px]"
+                            ? "text-emerald-600 dark:text-emerald-400 font-semibold uppercase text-[10px]"
                             : chk.status === "warn"
-                              ? "text-amber-300 font-semibold uppercase text-[10px]"
-                              : "text-red-400 font-semibold uppercase text-[10px]"
+                              ? "text-amber-600 dark:text-amber-300 font-semibold uppercase text-[10px]"
+                              : "text-red-600 dark:text-red-400 font-semibold uppercase text-[10px]"
                         }
                       >
                         {chk.status}
                       </span>
                     </div>
-                    <div className="text-[#E4E4E7] truncate mt-0.5">
+                    <div className="text-slate-800 dark:text-[#E4E4E7] truncate mt-0.5">
                       {chk.detail}
                     </div>
                   </div>
@@ -1338,8 +1345,8 @@ export function TradeDeskPanel({
             <div
               className={`rounded-xl p-3 border text-xs space-y-2.5 ${
                 mandateResult.pass
-                  ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-200"
-                  : "bg-red-500/10 border-red-500/30 text-red-200"
+                  ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-900 dark:text-emerald-200"
+                  : "bg-red-500/10 border-red-500/30 text-red-900 dark:text-red-200"
               }`}
             >
               <div className="font-semibold flex items-center gap-1.5">
@@ -1361,7 +1368,7 @@ export function TradeDeskPanel({
                   type="button"
                   onClick={handleConfirmPaperOrder}
                   disabled={executing}
-                  className="w-full min-h-[42px] rounded-xl bg-emerald-400 hover:bg-emerald-300 text-black text-xs font-semibold flex items-center justify-center gap-2"
+                  className="w-full min-h-[42px] rounded-xl bg-emerald-500 hover:bg-emerald-400 dark:bg-emerald-400 dark:hover:bg-emerald-300 text-white dark:text-black text-xs font-semibold flex items-center justify-center gap-2"
                 >
                   {executing && (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1382,7 +1389,7 @@ export function TradeDeskPanel({
                       setAmountUsd(mandateResult.suggested_amount_usd);
                       setMandateResult(null);
                     }}
-                    className="w-full min-h-[38px] rounded-xl bg-white/[0.1] hover:bg-white/[0.16] text-white text-xs font-medium"
+                    className="w-full min-h-[38px] rounded-xl bg-slate-900/10 hover:bg-slate-900/15 dark:bg-white/[0.1] dark:hover:bg-white/[0.16] text-slate-900 dark:text-white text-xs font-medium"
                   >
                     Resize to ${mandateResult.suggested_amount_usd}
                   </button>
@@ -1392,13 +1399,13 @@ export function TradeDeskPanel({
           )}
 
           {orderNotice && (
-            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs text-emerald-300">
+            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs text-emerald-800 dark:text-emerald-300">
               {orderNotice}
             </div>
           )}
 
           {orderError && (
-            <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-300">
+            <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-700 dark:text-red-300">
               {orderError}
             </div>
           )}
@@ -1417,26 +1424,26 @@ export function TradeDeskPanel({
       {section === "research" && (
         <div className="space-y-3">
           {memeLoading ? (
-            <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-6 flex items-center justify-center gap-2 text-xs text-[#8E8E98]">
-              <Loader2 className="w-4 h-4 animate-spin text-white" />
+            <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-6 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-[#8E8E98]">
+              <Loader2 className="w-4 h-4 animate-spin text-slate-900 dark:text-white" />
               <span>Scanning DexScreener &amp; Jupiter liquidity...</span>
             </div>
           ) : memeError ? (
-            <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-300">
+            <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-700 dark:text-red-300">
               {memeError}
             </div>
           ) : (
             memeReport && (
-              <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-3.5">
+              <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-3.5">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-sm font-semibold text-white">
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white">
                       {memeReport.symbol}{" "}
-                      <span className="text-[#71717A] font-normal">
+                      <span className="text-slate-500 dark:text-[#71717A] font-normal">
                         · {memeReport.dexId}
                       </span>
                     </div>
-                    <div className="text-[11px] text-[#71717A]">
+                    <div className="text-[11px] text-slate-500 dark:text-[#71717A]">
                       Pool age:{" "}
                       {memeReport.pairAgeHours !== null
                         ? `${Math.round(memeReport.pairAgeHours)}h`
@@ -1450,42 +1457,42 @@ export function TradeDeskPanel({
                         selectedAsset.mint || selectedAsset.symbol
                       )
                     }
-                    className="min-h-[32px] px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[11px] text-white"
+                    className="min-h-[32px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-[11px] text-slate-900 dark:text-white"
                   >
                     Refresh
                   </button>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
-                  <div className="rounded-xl bg-black border border-white/[0.06] p-2.5">
-                    <span className="text-[10px] text-[#71717A] block">
+                  <div className="rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.06] p-2.5">
+                    <span className="text-[10px] text-slate-500 dark:text-[#71717A] block">
                       Liquidity
                     </span>
-                    <span className="font-semibold text-white">
+                    <span className="font-semibold text-slate-900 dark:text-white">
                       {formatCompactUsd(memeReport.liquidityUsd)}
                     </span>
                   </div>
-                  <div className="rounded-xl bg-black border border-white/[0.06] p-2.5">
-                    <span className="text-[10px] text-[#71717A] block">
+                  <div className="rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.06] p-2.5">
+                    <span className="text-[10px] text-slate-500 dark:text-[#71717A] block">
                       24h Volume
                     </span>
-                    <span className="font-semibold text-white">
+                    <span className="font-semibold text-slate-900 dark:text-white">
                       {formatCompactUsd(memeReport.volume24hUsd)}
                     </span>
                   </div>
-                  <div className="rounded-xl bg-black border border-white/[0.06] p-2.5">
-                    <span className="text-[10px] text-[#71717A] block">
+                  <div className="rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.06] p-2.5">
+                    <span className="text-[10px] text-slate-500 dark:text-[#71717A] block">
                       FDV
                     </span>
-                    <span className="font-semibold text-white">
+                    <span className="font-semibold text-slate-900 dark:text-white">
                       {formatCompactUsd(memeReport.fdvUsd)}
                     </span>
                   </div>
-                  <div className="rounded-xl bg-black border border-white/[0.06] p-2.5">
-                    <span className="text-[10px] text-[#71717A] block">
+                  <div className="rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.06] p-2.5">
+                    <span className="text-[10px] text-slate-500 dark:text-[#71717A] block">
                       Jupiter $500 / $2.5K
                     </span>
-                    <span className="font-semibold text-white">
+                    <span className="font-semibold text-slate-900 dark:text-white">
                       {memeReport.jupiterImpact500Pct ?? "—"}% /{" "}
                       {memeReport.jupiterImpact2500Pct ?? "—"}%
                     </span>
@@ -1493,16 +1500,16 @@ export function TradeDeskPanel({
                 </div>
 
                 <div className="space-y-1 text-xs">
-                  <div className="flex justify-between text-[11px] text-[#8E8E98] tabular-nums">
+                  <div className="flex justify-between text-[11px] text-slate-500 dark:text-[#8E8E98] tabular-nums">
                     <span>1h Buy vs Sell Flow</span>
                     <span>
                       {memeReport.txns1h.buys}B / {memeReport.txns1h.sells}S (
                       {Math.round(memeReport.buyPressureRatio1h * 100)}%)
                     </span>
                   </div>
-                  <div className="h-1.5 rounded-full bg-red-500/35 overflow-hidden">
+                  <div className="h-1.5 rounded-full bg-red-500/25 dark:bg-red-500/35 overflow-hidden">
                     <div
-                      className="h-full bg-emerald-400"
+                      className="h-full bg-emerald-500 dark:bg-emerald-400"
                       style={{
                         width: `${Math.round(memeReport.buyPressureRatio1h * 100)}%`,
                       }}
@@ -1519,16 +1526,16 @@ export function TradeDeskPanel({
                         : "bg-red-500/10 border-red-500/30"
                   }`}
                 >
-                  <div className="font-semibold text-white flex items-center gap-1.5">
+                  <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
                     {memeReport.verdict === "CONSIDER_STARTER" ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                     ) : (
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-300" />
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300" />
                     )}
                     <span>{memeReport.verdictLabel}</span>
                   </div>
-                  <p className="text-[#E4E4E7] leading-relaxed">
-                    <strong className="text-white">When to buy: </strong>
+                  <p className="text-slate-700 dark:text-[#E4E4E7] leading-relaxed">
+                    <strong className="text-slate-900 dark:text-white">When to buy: </strong>
                     {memeReport.whenToBuy}
                   </p>
                 </div>
@@ -1537,7 +1544,7 @@ export function TradeDeskPanel({
                   <button
                     type="button"
                     onClick={() => setSection("ticket")}
-                    className="min-h-[40px] px-3 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold whitespace-nowrap"
+                    className="min-h-[40px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold whitespace-nowrap"
                   >
                     Stage on Ticket
                   </button>
@@ -1548,7 +1555,7 @@ export function TradeDeskPanel({
                         `Analyze ${memeReport.symbol} (${memeReport.mint}) and check my mandate for a small starter vs waiting.`
                       )
                     }
-                    className="min-h-[40px] px-3 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] text-xs font-medium text-white whitespace-nowrap"
+                    className="min-h-[40px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] border border-slate-200 dark:border-white/[0.1] text-xs font-medium text-slate-900 dark:text-white whitespace-nowrap"
                   >
                     Ask Coach
                   </button>

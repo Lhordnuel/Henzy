@@ -573,6 +573,324 @@ async function handleCoinGecko(url: URL, env: CFEnv): Promise<Response> {
   }
 }
 
+type CfCandle = {
+  ts: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+};
+
+const klinesCfCache = new Map<
+  string,
+  {
+    source: string;
+    candles: CfCandle[];
+    hasMore: boolean;
+    fetchedAt: number;
+  }
+>();
+
+const CF_COIN_TO_OKX_BASE: Record<string, string> = {
+  solana: "SOL",
+  bitcoin: "BTC",
+  ethereum: "ETH",
+  "jupiter-exchange-solana": "JUP",
+  bonk: "BONK",
+  dogwifcoin: "WIF",
+  popcat: "POPCAT",
+  "pudgy-penguins": "PENGU",
+  raydium: "RAY",
+  "pyth-network": "PYTH",
+  "jito-governance-token": "JTO",
+  orca: "ORCA",
+  sui: "SUI",
+  "avalanche-2": "AVAX",
+  dogecoin: "DOGE",
+  ripple: "XRP",
+  cardano: "ADA",
+  chainlink: "LINK",
+  binancecoin: "BNB",
+  arbitrum: "ARB",
+  optimism: "OP",
+  "cat-in-a-dogs-world": "MEW",
+  "render-token": "RENDER",
+  helium: "HNT",
+};
+
+function mergeCfCandles(batches: CfCandle[][], beforeTs: number | null): CfCandle[] {
+  const bySec = new Map<number, CfCandle>();
+  for (const batch of batches) {
+    for (const c of batch) {
+      if (
+        !Number.isFinite(c.ts) ||
+        !Number.isFinite(c.open) ||
+        !Number.isFinite(c.close) ||
+        c.close <= 0
+      ) {
+        continue;
+      }
+      if (beforeTs !== null && c.ts >= beforeTs) continue;
+      bySec.set(Math.floor(c.ts / 1000), c);
+    }
+  }
+  return Array.from(bySec.values()).sort((a, b) => a.ts - b.ts);
+}
+
+async function handleKlines(url: URL): Promise<Response> {
+  const coinId = (url.searchParams.get("coinId") || "").trim().toLowerCase();
+  const rawSym = (url.searchParams.get("symbol") || "")
+    .trim()
+    .toUpperCase()
+    .replace(/-PERP$/i, "");
+  const mint = (url.searchParams.get("mint") || "").trim();
+  const days = Math.max(
+    1,
+    Math.min(10000, Number(url.searchParams.get("days")) || 7)
+  );
+  const rawBefore = Number(url.searchParams.get("before"));
+  const beforeTs =
+    Number.isFinite(rawBefore) && rawBefore > 0 ? Math.floor(rawBefore) : null;
+
+  const cacheKey = `${coinId}:${rawSym}:${mint}:${days}:${beforeTs ?? "latest"}`;
+  const now = Date.now();
+  const cached = klinesCfCache.get(cacheKey);
+  const cacheTtl = beforeTs ? 5 * 60_000 : 60_000;
+  if (cached && now - cached.fetchedAt < cacheTtl) {
+    return jsonResponse({
+      source: cached.source,
+      fetched_at: new Date(cached.fetchedAt).toISOString(),
+      candles: cached.candles,
+      hasMore: cached.hasMore,
+    });
+  }
+
+  const okxBar =
+    days <= 1
+      ? "15m"
+      : days <= 7
+        ? "1H"
+        : days <= 30
+          ? "4H"
+          : days <= 90
+            ? "12H"
+            : days <= 365
+              ? "1D"
+              : "1W";
+  const baseSym =
+    CF_COIN_TO_OKX_BASE[coinId] ||
+    (/^[A-Z0-9]{2,12}$/.test(rawSym) ? rawSym : "");
+
+  const parseOkxRows = (
+    rows: Array<[string, string, string, string, string, string, string?, string?]>
+  ): CfCandle[] =>
+    rows.map((r) => ({
+      ts: Number(r[0]),
+      open: Number(r[1]),
+      high: Number(r[2]),
+      low: Number(r[3]),
+      close: Number(r[4]),
+      volume: Number(r[7] ?? r[5] ?? 0),
+    }));
+
+  if (baseSym) {
+    try {
+      const instId = encodeURIComponent(`${baseSym}-USDT`);
+      const headers = { Accept: "application/json", "User-Agent": "HenzyApp/1.0" };
+
+      if (beforeTs !== null) {
+        const histRes = await fetchWithTimeout(
+          `https://www.okx.com/api/v5/market/history-candles?instId=${instId}&bar=${okxBar}&limit=300&after=${beforeTs}`,
+          { headers },
+          6500
+        );
+        if (histRes.ok) {
+          const okxJson = (await histRes.json()) as {
+            data?: Array<[string, string, string, string, string, string, string?, string?]>;
+          };
+          const rows = Array.isArray(okxJson?.data) ? okxJson.data : [];
+          const candles = mergeCfCandles([parseOkxRows(rows)], beforeTs);
+          const source = "Data by OKX Exchange & CoinGecko";
+          const hasMore = rows.length >= 20 && candles.length > 0;
+          klinesCfCache.set(cacheKey, { source, candles, hasMore, fetchedAt: now });
+          return jsonResponse({
+            source,
+            fetched_at: new Date(now).toISOString(),
+            candles,
+            hasMore,
+          });
+        }
+      } else {
+        const okxLimit =
+          days <= 1 ? 144 : days <= 7 ? 200 : days <= 30 ? 220 : days <= 90 ? 220 : 300;
+        const okxRes = await fetchWithTimeout(
+          `https://www.okx.com/api/v5/market/candles?instId=${instId}&bar=${okxBar}&limit=${okxLimit}`,
+          { headers },
+          6500
+        );
+        if (okxRes.ok) {
+          const okxJson = (await okxRes.json()) as {
+            data?: Array<[string, string, string, string, string, string, string?, string?]>;
+          };
+          const initialRows = Array.isArray(okxJson?.data) ? okxJson.data : [];
+          const batches: CfCandle[][] = [parseOkxRows(initialRows)];
+          let combined = mergeCfCandles(batches, null);
+          let hasMore = combined.length >= 50;
+
+          const extraPages = days > 1825 ? 4 : days >= 365 ? 1 : 0;
+          for (let p = 0; p < extraPages && combined.length > 0; p++) {
+            const oldestTs = combined[0].ts;
+            const pageLimit = days > 1825 ? 300 : 120;
+            const pageRes = await fetchWithTimeout(
+              `https://www.okx.com/api/v5/market/history-candles?instId=${instId}&bar=${okxBar}&limit=${pageLimit}&after=${oldestTs}`,
+              { headers },
+              6000
+            ).catch(() => null);
+            if (!pageRes || !pageRes.ok) break;
+            const pageJson = (await pageRes.json()) as {
+              data?: Array<[string, string, string, string, string, string, string?, string?]>;
+            };
+            const pageRows = Array.isArray(pageJson?.data) ? pageJson.data : [];
+            if (pageRows.length === 0) {
+              hasMore = false;
+              break;
+            }
+            const parsedPage = parseOkxRows(pageRows);
+            const prevLen = combined.length;
+            batches.push(parsedPage);
+            combined = mergeCfCandles(batches, null);
+            if (combined.length === prevLen || pageRows.length < 20) {
+              hasMore = false;
+              break;
+            }
+          }
+
+          if (days > 365 && days <= 1825) {
+            const cutoff = now - days * 86_400_000;
+            const filtered = combined.filter((c) => c.ts >= cutoff);
+            if (filtered.length >= 24) {
+              hasMore = filtered.length < combined.length || hasMore;
+              combined = filtered;
+            }
+          }
+
+          if (combined.length >= 10) {
+            const source = "Data by OKX Exchange & CoinGecko";
+            klinesCfCache.set(cacheKey, {
+              source,
+              candles: combined,
+              hasMore,
+              fetchedAt: now,
+            });
+            return jsonResponse({
+              source,
+              fetched_at: new Date(now).toISOString(),
+              candles: combined,
+              hasMore,
+            });
+          }
+        }
+      }
+    } catch {
+      // fall through to GeckoTerminal
+    }
+  }
+
+  if (isValidMint(mint)) {
+    try {
+      const poolsRes = await fetchWithTimeout(
+        `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${encodeURIComponent(
+          mint
+        )}/pools?page=1`,
+        { headers: { Accept: "application/json", "User-Agent": "HenzyApp/1.0" } },
+        6000
+      );
+      if (poolsRes.ok) {
+        const poolsJson = (await poolsRes.json()) as {
+          data?: Array<{ attributes?: { address?: string } }>;
+        };
+        const poolAddr = poolsJson?.data?.[0]?.attributes?.address;
+        if (poolAddr) {
+          const gtTf = days <= 1 ? "minute" : days <= 90 ? "hour" : "day";
+          const gtAgg =
+            days <= 1 ? 15 : days <= 7 ? 1 : days <= 30 ? 4 : days <= 90 ? 12 : 1;
+          const gtLimit = days <= 1 ? 144 : days <= 90 ? 220 : 365;
+          const headers = { Accept: "application/json", "User-Agent": "HenzyApp/1.0" };
+
+          const parseGtRows = (
+            list: Array<[number, number, number, number, number, number]>
+          ): CfCandle[] =>
+            list.map(([tsSec, o, h, l, c, v]) => ({
+              ts: tsSec * 1000,
+              open: Number(o),
+              high: Number(h),
+              low: Number(l),
+              close: Number(c),
+              volume: Number(v || 0),
+            }));
+
+          const batches: CfCandle[][] = [];
+          let cursorSec = beforeTs ? Math.floor(beforeTs / 1000) : null;
+          const totalPages = beforeTs ? 1 : days > 1825 ? 4 : days > 365 ? 2 : 1;
+          let hasMore = false;
+
+          for (let p = 0; p < totalPages; p++) {
+            const cursorParam = cursorSec ? `&before_timestamp=${cursorSec}` : "";
+            const ohlcvRes = await fetchWithTimeout(
+              `https://api.geckoterminal.com/api/v2/networks/solana/pools/${encodeURIComponent(
+                poolAddr
+              )}/ohlcv/${gtTf}?aggregate=${gtAgg}&limit=${gtLimit}${cursorParam}`,
+              { headers },
+              6000
+            ).catch(() => null);
+            if (!ohlcvRes || !ohlcvRes.ok) break;
+            const ohlcvJson = (await ohlcvRes.json()) as {
+              data?: {
+                attributes?: {
+                  ohlcv_list?: Array<[number, number, number, number, number, number]>;
+                };
+              };
+            };
+            const list = ohlcvJson?.data?.attributes?.ohlcv_list ?? [];
+            if (list.length === 0) {
+              hasMore = false;
+              break;
+            }
+            batches.push(parseGtRows(list));
+            const mergedSoFar = mergeCfCandles(batches, beforeTs);
+            if (mergedSoFar.length === 0) break;
+            const oldestSec = Math.floor(mergedSoFar[0].ts / 1000);
+            if (cursorSec !== null && oldestSec >= cursorSec) {
+              hasMore = false;
+              break;
+            }
+            cursorSec = oldestSec;
+            hasMore = list.length >= 30;
+            if (!hasMore) break;
+          }
+
+          const candles = mergeCfCandles(batches, beforeTs);
+          if (candles.length >= (beforeTs ? 1 : 10)) {
+            const source = "Data by GeckoTerminal Solana DEX";
+            klinesCfCache.set(cacheKey, { source, candles, hasMore, fetchedAt: now });
+            return jsonResponse({
+              source,
+              fetched_at: new Date(now).toISOString(),
+              candles,
+              hasMore,
+            });
+          }
+        }
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  return jsonResponse({ source: "fallback", candles: [], hasMore: false });
+}
+
 async function handleJupiterQuote(url: URL): Promise<Response> {
   const inputMint = (url.searchParams.get("inputMint") || "").trim();
   const outputMint = (url.searchParams.get("outputMint") || "").trim();
@@ -1266,6 +1584,9 @@ export async function onRequest(context: CFContext): Promise<Response> {
 
   if (pathname === "/api/coingecko" && request.method === "GET") {
     return handleCoinGecko(url, env);
+  }
+  if (pathname === "/api/klines" && request.method === "GET") {
+    return handleKlines(url);
   }
   if (pathname === "/api/jupiter/quote" && request.method === "GET") {
     return handleJupiterQuote(url);

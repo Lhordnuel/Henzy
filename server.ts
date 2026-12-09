@@ -469,6 +469,357 @@ async function startServer() {
     }
   });
 
+  // High-density OHLCV klines proxy (OKX Exchange + GeckoTerminal Solana DEX) with multi-year & scroll-back pagination
+  type ServerCandle = {
+    ts: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  };
+  const klinesServerCache = new Map<
+    string,
+    {
+      source: string;
+      candles: ServerCandle[];
+      hasMore: boolean;
+      fetchedAt: number;
+    }
+  >();
+
+  const COIN_TO_OKX_BASE: Record<string, string> = {
+    solana: "SOL",
+    bitcoin: "BTC",
+    ethereum: "ETH",
+    "jupiter-exchange-solana": "JUP",
+    bonk: "BONK",
+    dogwifcoin: "WIF",
+    popcat: "POPCAT",
+    "pudgy-penguins": "PENGU",
+    raydium: "RAY",
+    "pyth-network": "PYTH",
+    "jito-governance-token": "JTO",
+    orca: "ORCA",
+    sui: "SUI",
+    "avalanche-2": "AVAX",
+    dogecoin: "DOGE",
+    ripple: "XRP",
+    cardano: "ADA",
+    chainlink: "LINK",
+    binancecoin: "BNB",
+    arbitrum: "ARB",
+    optimism: "OP",
+    "cat-in-a-dogs-world": "MEW",
+    "render-token": "RENDER",
+    helium: "HNT",
+  };
+
+  function mergeCleanCandles(
+    batches: ServerCandle[][],
+    beforeTs: number | null
+  ): ServerCandle[] {
+    const bySec = new Map<number, ServerCandle>();
+    for (const batch of batches) {
+      for (const c of batch) {
+        if (
+          !Number.isFinite(c.ts) ||
+          !Number.isFinite(c.open) ||
+          !Number.isFinite(c.close) ||
+          c.close <= 0
+        ) {
+          continue;
+        }
+        if (beforeTs !== null && c.ts >= beforeTs) continue;
+        bySec.set(Math.floor(c.ts / 1000), c);
+      }
+    }
+    return Array.from(bySec.values()).sort((a, b) => a.ts - b.ts);
+  }
+
+  app.get("/api/klines", async (req, res) => {
+    const coinId =
+      typeof req.query.coinId === "string"
+        ? req.query.coinId.trim().toLowerCase()
+        : "";
+    const rawSym =
+      typeof req.query.symbol === "string"
+        ? req.query.symbol.trim().toUpperCase().replace(/-PERP$/i, "")
+        : "";
+    const mint =
+      typeof req.query.mint === "string" ? req.query.mint.trim() : "";
+    const days = Math.max(1, Math.min(10000, Number(req.query.days) || 7));
+    const rawBefore = Number(req.query.before);
+    const beforeTs =
+      Number.isFinite(rawBefore) && rawBefore > 0 ? Math.floor(rawBefore) : null;
+
+    const cacheKey = `${coinId}:${rawSym}:${mint}:${days}:${beforeTs ?? "latest"}`;
+    const now = Date.now();
+    const cached = klinesServerCache.get(cacheKey);
+    const cacheTtl = beforeTs ? 5 * 60_000 : 60_000;
+    if (cached && now - cached.fetchedAt < cacheTtl) {
+      res.json({
+        source: cached.source,
+        fetched_at: new Date(cached.fetchedAt).toISOString(),
+        candles: cached.candles,
+        hasMore: cached.hasMore,
+      });
+      return;
+    }
+
+    const okxBar =
+      days <= 1
+        ? "15m"
+        : days <= 7
+          ? "1H"
+          : days <= 30
+            ? "4H"
+            : days <= 90
+              ? "12H"
+              : days <= 365
+                ? "1D"
+                : "1W";
+    const baseSym =
+      COIN_TO_OKX_BASE[coinId] || (/^[A-Z0-9]{2,12}$/.test(rawSym) ? rawSym : "");
+
+    const parseOkxRows = (
+      rows: Array<[string, string, string, string, string, string, string?, string?]>
+    ): ServerCandle[] =>
+      rows.map((r) => ({
+        ts: Number(r[0]),
+        open: Number(r[1]),
+        high: Number(r[2]),
+        low: Number(r[3]),
+        close: Number(r[4]),
+        volume: Number(r[7] ?? r[5] ?? 0),
+      }));
+
+    if (baseSym) {
+      try {
+        const instId = encodeURIComponent(`${baseSym}-USDT`);
+        const headers = { Accept: "application/json", "User-Agent": "HenzyApp/1.0" };
+
+        if (beforeTs !== null) {
+          const histRes = await withTimeout(
+            fetch(
+              `https://www.okx.com/api/v5/market/history-candles?instId=${instId}&bar=${okxBar}&limit=300&after=${beforeTs}`,
+              { headers }
+            ),
+            6500,
+            "okx:history-candles"
+          );
+          if (histRes.ok) {
+            const okxJson = (await histRes.json()) as {
+              data?: Array<[string, string, string, string, string, string, string?, string?]>;
+            };
+            const rows = Array.isArray(okxJson?.data) ? okxJson.data : [];
+            const candles = mergeCleanCandles([parseOkxRows(rows)], beforeTs);
+            const source = "Data by OKX Exchange & CoinGecko";
+            const hasMore = rows.length >= 20 && candles.length > 0;
+            klinesServerCache.set(cacheKey, {
+              source,
+              candles,
+              hasMore,
+              fetchedAt: now,
+            });
+            res.json({
+              source,
+              fetched_at: new Date(now).toISOString(),
+              candles,
+              hasMore,
+            });
+            return;
+          }
+        } else {
+          const okxLimit =
+            days <= 1 ? 144 : days <= 7 ? 200 : days <= 30 ? 220 : days <= 90 ? 220 : 300;
+          const okxRes = await withTimeout(
+            fetch(
+              `https://www.okx.com/api/v5/market/candles?instId=${instId}&bar=${okxBar}&limit=${okxLimit}`,
+              { headers }
+            ),
+            6500,
+            "okx:candles"
+          );
+          if (okxRes.ok) {
+            const okxJson = (await okxRes.json()) as {
+              data?: Array<[string, string, string, string, string, string, string?, string?]>;
+            };
+            const initialRows = Array.isArray(okxJson?.data) ? okxJson.data : [];
+            const batches: ServerCandle[][] = [parseOkxRows(initialRows)];
+            let combined = mergeCleanCandles(batches, null);
+            let hasMore = combined.length >= 50;
+
+            const extraPages = days > 1825 ? 4 : days >= 365 ? 1 : 0;
+            for (let p = 0; p < extraPages && combined.length > 0; p++) {
+              const oldestTs = combined[0].ts;
+              const pageLimit = days > 1825 ? 300 : 120;
+              const pageRes = await withTimeout(
+                fetch(
+                  `https://www.okx.com/api/v5/market/history-candles?instId=${instId}&bar=${okxBar}&limit=${pageLimit}&after=${oldestTs}`,
+                  { headers }
+                ),
+                6000,
+                "okx:history-page"
+              ).catch(() => null);
+              if (!pageRes || !pageRes.ok) break;
+              const pageJson = (await pageRes.json()) as {
+                data?: Array<[string, string, string, string, string, string, string?, string?]>;
+              };
+              const pageRows = Array.isArray(pageJson?.data) ? pageJson.data : [];
+              if (pageRows.length === 0) {
+                hasMore = false;
+                break;
+              }
+              const parsedPage = parseOkxRows(pageRows);
+              const prevLen = combined.length;
+              batches.push(parsedPage);
+              combined = mergeCleanCandles(batches, null);
+              if (combined.length === prevLen || pageRows.length < 20) {
+                hasMore = false;
+                break;
+              }
+            }
+
+            if (days > 365 && days <= 1825) {
+              const cutoff = now - days * 86_400_000;
+              const filtered = combined.filter((c) => c.ts >= cutoff);
+              if (filtered.length >= 24) {
+                hasMore = filtered.length < combined.length || hasMore;
+                combined = filtered;
+              }
+            }
+
+            if (combined.length >= 10) {
+              const source = "Data by OKX Exchange & CoinGecko";
+              klinesServerCache.set(cacheKey, {
+                source,
+                candles: combined,
+                hasMore,
+                fetchedAt: now,
+              });
+              res.json({
+                source,
+                fetched_at: new Date(now).toISOString(),
+                candles: combined,
+                hasMore,
+              });
+              return;
+            }
+          }
+        }
+      } catch {
+        // fall through to GeckoTerminal
+      }
+    }
+
+    if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+      try {
+        const poolsRes = await withTimeout(
+          fetch(
+            `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${encodeURIComponent(
+              mint
+            )}/pools?page=1`,
+            { headers: { Accept: "application/json", "User-Agent": "HenzyApp/1.0" } }
+          ),
+          6000,
+          "geckoterminal:pools"
+        );
+        if (poolsRes.ok) {
+          const poolsJson = (await poolsRes.json()) as {
+            data?: Array<{ attributes?: { address?: string } }>;
+          };
+          const poolAddr = poolsJson?.data?.[0]?.attributes?.address;
+          if (poolAddr) {
+            const gtTf = days <= 1 ? "minute" : days <= 90 ? "hour" : "day";
+            const gtAgg =
+              days <= 1 ? 15 : days <= 7 ? 1 : days <= 30 ? 4 : days <= 90 ? 12 : 1;
+            const gtLimit = days <= 1 ? 144 : days <= 90 ? 220 : 365;
+            const headers = { Accept: "application/json", "User-Agent": "HenzyApp/1.0" };
+
+            const parseGtRows = (
+              list: Array<[number, number, number, number, number, number]>
+            ): ServerCandle[] =>
+              list.map(([tsSec, o, h, l, c, v]) => ({
+                ts: tsSec * 1000,
+                open: Number(o),
+                high: Number(h),
+                low: Number(l),
+                close: Number(c),
+                volume: Number(v || 0),
+              }));
+
+            const batches: ServerCandle[][] = [];
+            let cursorSec = beforeTs ? Math.floor(beforeTs / 1000) : null;
+            const totalPages = beforeTs ? 1 : days > 1825 ? 4 : days > 365 ? 2 : 1;
+            let hasMore = false;
+
+            for (let p = 0; p < totalPages; p++) {
+              const cursorParam = cursorSec ? `&before_timestamp=${cursorSec}` : "";
+              const ohlcvRes = await withTimeout(
+                fetch(
+                  `https://api.geckoterminal.com/api/v2/networks/solana/pools/${encodeURIComponent(
+                    poolAddr
+                  )}/ohlcv/${gtTf}?aggregate=${gtAgg}&limit=${gtLimit}${cursorParam}`,
+                  { headers }
+                ),
+                6000,
+                "geckoterminal:ohlcv"
+              ).catch(() => null);
+              if (!ohlcvRes || !ohlcvRes.ok) break;
+              const ohlcvJson = (await ohlcvRes.json()) as {
+                data?: {
+                  attributes?: {
+                    ohlcv_list?: Array<[number, number, number, number, number, number]>;
+                  };
+                };
+              };
+              const list = ohlcvJson?.data?.attributes?.ohlcv_list ?? [];
+              if (list.length === 0) {
+                hasMore = false;
+                break;
+              }
+              const parsed = parseGtRows(list);
+              batches.push(parsed);
+              const mergedSoFar = mergeCleanCandles(batches, beforeTs);
+              if (mergedSoFar.length === 0) break;
+              const oldestSec = Math.floor(mergedSoFar[0].ts / 1000);
+              if (cursorSec !== null && oldestSec >= cursorSec) {
+                hasMore = false;
+                break;
+              }
+              cursorSec = oldestSec;
+              hasMore = list.length >= 30;
+              if (!hasMore) break;
+            }
+
+            const candles = mergeCleanCandles(batches, beforeTs);
+            if (candles.length >= (beforeTs ? 1 : 10)) {
+              const source = "Data by GeckoTerminal Solana DEX";
+              klinesServerCache.set(cacheKey, {
+                source,
+                candles,
+                hasMore,
+                fetchedAt: now,
+              });
+              res.json({
+                source,
+                fetched_at: new Date(now).toISOString(),
+                candles,
+                hasMore,
+              });
+              return;
+            }
+          }
+        }
+      } catch {
+        // fall through to CoinGecko
+      }
+    }
+
+    res.json({ source: "fallback", candles: [], hasMore: false });
+  });
+
   // Jupiter Solana DEX quote proxy (allowlisted host: lite-api.jup.ag)
   app.get("/api/jupiter/quote", async (req, res) => {
     const inputMint =

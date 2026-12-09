@@ -174,15 +174,15 @@ export function OnboardingChat({
   };
 
   return (
-    <div className="h-dvh flex flex-col bg-black text-[#F4F4F5] overflow-hidden">
+    <div className="h-dvh flex flex-col bg-slate-50 dark:bg-black text-slate-900 dark:text-[#F4F4F5] overflow-hidden">
       {/* Compact Header */}
-      <header className="h-14 shrink-0 px-4 sm:px-6 border-b border-white/[0.08] bg-black/95 backdrop-blur-xl flex items-center justify-between gap-3">
+      <header className="h-14 shrink-0 px-4 sm:px-6 border-b border-slate-200 dark:border-white/[0.08] bg-white/95 dark:bg-black/95 backdrop-blur-xl flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onBack}
             aria-label="Back to home"
-            className="min-h-[38px] min-w-[38px] rounded-xl bg-[#0B0B0E] border border-white/[0.08] flex items-center justify-center text-[#A1A1AA] hover:text-white transition-colors"
+            className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 hover:text-slate-900 dark:bg-[#0B0B0E] dark:border-white/[0.08] dark:text-[#A1A1AA] dark:hover:text-white transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
@@ -193,10 +193,10 @@ export function OnboardingChat({
             size="sm"
           />
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-white truncate">
+            <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
               Henzy · Onboarding
             </div>
-            <div className="text-[11px] text-[#8E8E98] tabular-nums">
+            <div className="text-[11px] text-slate-500 dark:text-[#8E8E98] tabular-nums">
               {messagesUsed} / {MAX_ONBOARDING_MESSAGES} discovery messages
             </div>
           </div>
@@ -205,7 +205,7 @@ export function OnboardingChat({
         <button
           type="button"
           onClick={onOpenAuthGate}
-          className="min-h-[38px] px-3.5 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap shrink-0"
+          className="min-h-[38px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap shrink-0"
         >
           <Wallet className="w-3.5 h-3.5" />
           <span>Connect Wallet</span>
@@ -213,9 +213,9 @@ export function OnboardingChat({
       </header>
 
       {/* Progress Bar */}
-      <div className="h-[2px] w-full bg-white/[0.06] shrink-0">
+      <div className="h-[2px] w-full bg-slate-200 dark:bg-white/[0.06] shrink-0">
         <div
-          className="h-full bg-[#F4F4F5] transition-all duration-300"
+          className="h-full bg-slate-900 dark:bg-[#F4F4F5] transition-all duration-300"
           style={{
             width: `${Math.min(100, (messagesUsed / MAX_ONBOARDING_MESSAGES) * 100)}%`,
           }}
@@ -223,10 +223,10 @@ export function OnboardingChat({
       </div>
 
       {/* Quick Market Focus & Content Format Selector Strip */}
-      <div className="border-b border-white/[0.07] bg-[#070709] px-4 py-2.5 shrink-0">
+      <div className="border-b border-slate-200 dark:border-white/[0.07] bg-white dark:bg-[#070709] px-4 py-2.5 shrink-0">
         <div className="max-w-2xl mx-auto flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            <span className="text-[11px] text-[#71717A] mr-1 shrink-0">
+            <span className="text-[11px] text-slate-500 dark:text-[#71717A] mr-1 shrink-0">
               I trade:
             </span>
             {ONBOARDING_FOCUS_CHOICES.map((opt) => {
@@ -243,8 +243,8 @@ export function OnboardingChat({
                   }}
                   className={`min-h-[28px] px-2.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors ${
                     active
-                      ? "bg-[#F4F4F5] text-black font-semibold"
-                      : "bg-[#0E0E12] border border-white/[0.08] text-[#A1A1AA] hover:text-white"
+                      ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                      : "bg-slate-100 border border-slate-200 text-slate-600 hover:text-slate-900 dark:bg-[#0E0E12] dark:border-white/[0.08] dark:text-[#A1A1AA] dark:hover:text-white"
                   }`}
                 >
                   {opt.label}
@@ -269,8 +269,8 @@ export function OnboardingChat({
                   }}
                   className={`min-h-[26px] px-2 rounded-md text-[10px] font-medium whitespace-nowrap border transition-colors ${
                     selected
-                      ? "bg-white/[0.15] text-white border-white/30"
-                      : "bg-black border-white/[0.06] text-[#71717A] hover:text-white"
+                      ? "bg-slate-900/10 text-slate-900 border-slate-400 dark:bg-white/[0.15] dark:text-white dark:border-white/30"
+                      : "bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-900 dark:bg-black dark:border-white/[0.06] dark:text-[#71717A] dark:hover:text-white"
                   }`}
                 >
                   {fmt.label}
@@ -296,10 +296,10 @@ export function OnboardingChat({
               <div
                 className={`max-w-[86%] px-4 py-3 text-[14px] leading-relaxed whitespace-pre-wrap ${
                   isUser
-                    ? "bg-[#F4F4F5] text-black rounded-2xl rounded-br-sm"
+                    ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black rounded-2xl rounded-br-sm"
                     : msg.isError
-                      ? "bg-red-500/10 border border-red-500/30 text-red-200 rounded-2xl rounded-bl-sm"
-                      : "bg-[#0D0D11] border border-white/[0.09] text-[#F4F4F5] rounded-2xl rounded-bl-sm"
+                      ? "bg-red-50 border border-red-200 text-red-800 dark:bg-red-500/10 dark:border-red-500/30 dark:text-red-200 rounded-2xl rounded-bl-sm"
+                      : "bg-white border border-slate-200 text-slate-900 dark:bg-[#0D0D11] dark:border-white/[0.09] dark:text-[#F4F4F5] rounded-2xl rounded-bl-sm shadow-xs dark:shadow-none"
                 }`}
               >
                 {msg.text}
@@ -315,11 +315,11 @@ export function OnboardingChat({
               size="xs"
               className="mb-1 shrink-0"
             />
-            <div className="max-w-[82%] px-4 py-3 bg-[#0D0D11] border border-white/[0.09] text-[#F4F4F5] rounded-2xl rounded-bl-sm text-[14px] leading-relaxed whitespace-pre-wrap">
+            <div className="max-w-[82%] px-4 py-3 bg-white border border-slate-200 text-slate-900 dark:bg-[#0D0D11] dark:border-white/[0.09] dark:text-[#F4F4F5] rounded-2xl rounded-bl-sm text-[14px] leading-relaxed whitespace-pre-wrap shadow-xs dark:shadow-none">
               {streamingText ? (
                 streamingText
               ) : (
-                <span className="inline-flex items-center gap-2 text-xs text-[#8E8E98]">
+                <span className="inline-flex items-center gap-2 text-xs text-slate-500 dark:text-[#8E8E98]">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>Thinking...</span>
                 </span>
@@ -332,17 +332,17 @@ export function OnboardingChat({
       </div>
 
       {/* Rate-Limited Composer or Wallet Auth Prompt */}
-      <div className="border-t border-white/[0.08] bg-black/95 backdrop-blur-xl px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <div className="border-t border-slate-200 dark:border-white/[0.08] bg-white/95 dark:bg-black/95 backdrop-blur-xl px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         <div className="max-w-2xl mx-auto">
           {isRateLimited ? (
-            <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.14] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="rounded-2xl bg-slate-50 dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.14] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-2.5">
-                <Lock className="w-4 h-4 text-[#F4F4F5] shrink-0 mt-0.5" />
+                <Lock className="w-4 h-4 text-slate-900 dark:text-[#F4F4F5] shrink-0 mt-0.5" />
                 <div>
-                  <div className="text-xs font-semibold text-white">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
                     20-message discovery limit reached
                   </div>
-                  <p className="text-xs text-[#A1A1AA] mt-0.5">
+                  <p className="text-xs text-slate-600 dark:text-[#A1A1AA] mt-0.5">
                     Link your Solana wallet (Phantom/Solflare or public address) to unlock live SPL holdings audits, CoinGecko safety checks, Jupiter quotes, and paper trading.
                   </p>
                 </div>
@@ -350,7 +350,7 @@ export function OnboardingChat({
               <button
                 type="button"
                 onClick={onOpenAuthGate}
-                className="min-h-[44px] px-5 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+                className="min-h-[44px] px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
               >
                 <Wallet className="w-4 h-4" />
                 <span>Link Solana Wallet &amp; Enter</span>
@@ -358,7 +358,7 @@ export function OnboardingChat({
             </div>
           ) : (
             <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-[#71717A] px-1">
+              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-[#71717A] px-1">
                 <span>
                   Tell Henzy your trading focus &amp; content goals
                 </span>
@@ -377,13 +377,13 @@ export function OnboardingChat({
                   }}
                   disabled={isSending}
                   placeholder="Share your trading style and content goals..."
-                  className="flex-1 resize-none rounded-2xl bg-[#0C0C10] border border-white/[0.12] px-4 py-3 text-sm text-white placeholder:text-[#71717A] focus:outline-none focus:border-white/35 max-h-32 min-h-[46px] transition-colors"
+                  className="flex-1 resize-none rounded-2xl bg-slate-50 border border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-slate-500 dark:bg-[#0C0C10] dark:border-white/[0.12] px-4 py-3 text-sm dark:text-white dark:placeholder:text-[#71717A] focus:outline-none dark:focus:border-white/35 max-h-32 min-h-[46px] transition-colors"
                 />
                 <button
                   type="submit"
                   disabled={isSending || !input.trim()}
                   aria-label="Send onboarding message"
-                  className="h-[46px] w-[46px] sm:w-auto sm:px-4 rounded-2xl bg-[#F4F4F5] hover:bg-white text-black font-semibold text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all disabled:opacity-30 shrink-0"
+                  className="h-[46px] w-[46px] sm:w-auto sm:px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black font-semibold text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all disabled:opacity-30 shrink-0"
                 >
                   <ArrowUp className="w-4 h-4 stroke-[2.25]" />
                   <span className="hidden sm:inline">Send</span>

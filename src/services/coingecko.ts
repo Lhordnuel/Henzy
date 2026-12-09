@@ -650,8 +650,10 @@ export async function fetchHistoricalPrices(
   volumes: Array<[number, number]>;
 }> {
   const coinId = normalizeCoinId(rawCoinId);
-  const clampedDays = Math.max(1, Math.min(365, Math.round(days || 30)));
-  const endpoint = `/coins/${encodeURIComponent(coinId)}/market_chart?vs_currency=usd&days=${clampedDays}`;
+  const requestedDays = Math.max(1, Math.round(days || 30));
+  const cgDaysParam: string | number =
+    requestedDays > 365 ? "max" : requestedDays;
+  const endpoint = `/coins/${encodeURIComponent(coinId)}/market_chart?vs_currency=usd&days=${cgDaysParam}`;
 
   interface RawChart {
     prices: Array<[number, number]>;
@@ -660,14 +662,25 @@ export async function fetchHistoricalPrices(
 
   const { data, fetchedAt, isStale } = await fetchCoinGeckoJson<RawChart>(endpoint);
 
+  let prices = data.prices ?? [];
+  let volumes = data.total_volumes ?? [];
+  if (requestedDays > 365 && requestedDays <= 1825 && prices.length > 0) {
+    const cutoff = Date.now() - requestedDays * 86_400_000;
+    const slicedPrices = prices.filter(([ts]) => ts >= cutoff);
+    if (slicedPrices.length >= 30) {
+      prices = slicedPrices;
+      volumes = volumes.filter(([ts]) => ts >= cutoff);
+    }
+  }
+
   return {
     source: "Data by CoinGecko API",
     fetched_at: new Date(fetchedAt).toISOString(),
     is_stale: isStale,
     coin_id: coinId,
-    days: clampedDays,
-    prices: data.prices ?? [],
-    volumes: data.total_volumes ?? [],
+    days: requestedDays,
+    prices,
+    volumes,
   };
 }
 
@@ -688,30 +701,110 @@ const lastGoodOhlcCache = new Map<
     is_stale: boolean;
     coin_id: string;
     candles: OhlcCandle[];
+    hasMore?: boolean;
   }
 >();
 
+export async function fetchEarlierOhlcPage(params: {
+  coinId: string;
+  days: number;
+  beforeTs: number;
+  symbol?: string;
+  mint?: string;
+}): Promise<{
+  source: string;
+  candles: OhlcCandle[];
+  hasMore: boolean;
+}> {
+  const coinId = normalizeCoinId(params.coinId);
+  const qs = new URLSearchParams({
+    coinId,
+    days: String(Math.max(1, Math.round(params.days || 7))),
+    before: String(Math.floor(params.beforeTs)),
+  });
+  if (params.symbol) qs.set("symbol", params.symbol);
+  if (params.mint) qs.set("mint", params.mint);
+
+  try {
+    const res = await fetch(`/api/klines?${qs.toString()}`);
+    if (!res.ok) {
+      return { source: "klines", candles: [], hasMore: false };
+    }
+    const payload = (await res.json()) as {
+      source?: string;
+      candles?: OhlcCandle[];
+      hasMore?: boolean;
+    };
+    const older = Array.isArray(payload.candles)
+      ? payload.candles.filter((c) => c.ts < params.beforeTs)
+      : [];
+    return {
+      source: payload.source || "Live OHLCV Feed",
+      candles: older,
+      hasMore: Boolean(payload.hasMore && older.length > 0),
+    };
+  } catch {
+    return { source: "klines", candles: [], hasMore: false };
+  }
+}
+
 export async function fetchHistoricalOhlc(
   rawCoinId: string,
-  days: number
+  days: number,
+  options?: { symbol?: string; mint?: string }
 ): Promise<{
   source: string;
   fetched_at: string;
   is_stale: boolean;
   coin_id: string;
   candles: OhlcCandle[];
+  hasMore?: boolean;
 }> {
   const coinId = normalizeCoinId(rawCoinId);
-  const allowed = [1, 7, 14, 30, 90, 180, 365];
-  const cgDays =
+  const allowed = [1, 7, 14, 30, 90, 180, 365, 1825, 9999];
+  const targetDays =
     allowed.find((d) => d >= days) ?? allowed[allowed.length - 1];
-  const cacheKey = `${coinId}:${cgDays}`;
+  const cacheKey = `${coinId}:${targetDays}:${options?.mint || ""}`;
+
+  // 1. Try high-resolution exchange / Solana DEX OHLCV candles via /api/klines
+  try {
+    const qs = new URLSearchParams({
+      coinId,
+      days: String(targetDays),
+    });
+    if (options?.symbol) qs.set("symbol", options.symbol);
+    if (options?.mint) qs.set("mint", options.mint);
+    const kRes = await fetch(`/api/klines?${qs.toString()}`).catch(() => null);
+    if (kRes && kRes.ok) {
+      const kData = (await kRes.json()) as {
+        source?: string;
+        fetched_at?: string;
+        candles?: OhlcCandle[];
+        hasMore?: boolean;
+      };
+      if (Array.isArray(kData.candles) && kData.candles.length >= 10) {
+        const payload = {
+          source: kData.source || "Live OHLCV Feed",
+          fetched_at: kData.fetched_at || new Date().toISOString(),
+          is_stale: false,
+          coin_id: coinId,
+          candles: kData.candles,
+          hasMore: kData.hasMore ?? false,
+        };
+        lastGoodOhlcCache.set(cacheKey, payload);
+        return payload;
+      }
+    }
+  } catch {
+    // fall through to CoinGecko
+  }
 
   try {
+    const cgOhlcDaysParam = targetDays > 365 ? "max" : targetDays;
     const [chartRes, ohlcRes] = await Promise.all([
-      fetchHistoricalPrices(coinId, cgDays),
+      fetchHistoricalPrices(coinId, targetDays),
       fetchCoinGeckoJson<Array<[number, number, number, number, number]>>(
-        `/coins/${encodeURIComponent(coinId)}/ohlc?vs_currency=usd&days=${cgDays}`
+        `/coins/${encodeURIComponent(coinId)}/ohlc?vs_currency=usd&days=${cgOhlcDaysParam}`
       ).catch(() => null),
     ]);
 
@@ -752,9 +845,10 @@ export async function fetchHistoricalOhlc(
     let sourceStr = chartRes.source;
     let fetchedAtStr = chartRes.fetched_at;
     let isStale = chartRes.is_stale;
+    const maxBuckets = targetDays > 365 ? 320 : 180;
 
-    if (pts.length >= 90 && (!ohlcRes || ohlcRes.data.length < 60)) {
-      const targetBars = Math.min(96, Math.max(60, Math.floor(pts.length / 2)));
+    if (pts.length >= 90 && (!ohlcRes || ohlcRes.data.length < 100)) {
+      const targetBars = Math.min(maxBuckets, Math.max(84, Math.floor(pts.length / 2)));
       const chunkSize = Math.max(1, Math.floor(pts.length / targetBars));
       const candles: OhlcCandle[] = [];
       for (let i = 0; i < pts.length; i += chunkSize) {
@@ -774,7 +868,15 @@ export async function fetchHistoricalOhlc(
       }
       resultCandles = ensureUniqueAscending(candles);
     } else if (ohlcRes && Array.isArray(ohlcRes.data) && ohlcRes.data.length >= 4) {
-      const candles: OhlcCandle[] = ohlcRes.data.map(([ts, o, h, l, c]) => ({
+      const cutoff =
+        targetDays > 365 && targetDays <= 1825
+          ? Date.now() - targetDays * 86_400_000
+          : 0;
+      const filteredOhlc = cutoff
+        ? ohlcRes.data.filter(([ts]) => ts >= cutoff)
+        : ohlcRes.data;
+      const rawList = filteredOhlc.length >= 12 ? filteredOhlc : ohlcRes.data;
+      const candles: OhlcCandle[] = rawList.map(([ts, o, h, l, c]) => ({
         ts,
         open: o,
         high: h,
@@ -787,7 +889,7 @@ export async function fetchHistoricalOhlc(
       fetchedAtStr = new Date(ohlcRes.fetchedAt).toISOString();
       isStale = ohlcRes.isStale;
     } else {
-      const bucketCount = Math.min(84, Math.max(12, Math.floor(pts.length / 2)));
+      const bucketCount = Math.min(maxBuckets, Math.max(24, Math.floor(pts.length / 2)));
       const chunkSize = Math.max(1, Math.floor(pts.length / bucketCount));
       const candles: OhlcCandle[] = [];
       for (let i = 0; i < pts.length; i += chunkSize) {
@@ -815,6 +917,7 @@ export async function fetchHistoricalOhlc(
         is_stale: isStale,
         coin_id: coinId,
         candles: resultCandles,
+        hasMore: false,
       };
       lastGoodOhlcCache.set(cacheKey, payload);
       return payload;
@@ -831,6 +934,7 @@ export async function fetchHistoricalOhlc(
       is_stale: isStale,
       coin_id: coinId,
       candles: resultCandles,
+      hasMore: false,
     };
   } catch (err) {
     const cached = lastGoodOhlcCache.get(cacheKey);

@@ -339,10 +339,10 @@ export function StudioPanel({
   ];
 
   return (
-    <aside className="flex flex-col h-full bg-black lg:border-l lg:border-white/[0.08] overflow-hidden">
+    <aside className="flex flex-col h-full bg-slate-50 dark:bg-black lg:border-l lg:border-slate-200 dark:lg:border-white/[0.08] overflow-hidden">
       {/* Clean 3-Tab Switcher + Drawer Close */}
-      <div className="px-3 py-2.5 border-b border-white/[0.07] bg-black flex items-center gap-2">
-        <div className="flex-1 grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#0B0B0E] border border-white/[0.08]">
+      <div className="px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.07] bg-white dark:bg-black flex items-center gap-2">
+        <div className="flex-1 grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08]">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -356,12 +356,14 @@ export function StudioPanel({
                   <motion.span
                     layoutId="studio-tab-active"
                     transition={{ type: "spring", stiffness: 450, damping: 36 }}
-                    className="absolute inset-0 rounded-lg bg-[#F4F4F5]"
+                    className="absolute inset-0 rounded-lg bg-slate-900 dark:bg-[#F4F4F5]"
                   />
                 )}
                 <span
                   className={`relative z-10 ${
-                    active ? "text-black font-semibold" : "text-[#8E8E98] hover:text-white"
+                    active
+                      ? "text-white dark:text-black font-semibold"
+                      : "text-slate-600 hover:text-slate-900 dark:text-[#8E8E98] dark:hover:text-white"
                   }`}
                 >
                   {tab.label}
@@ -375,7 +377,7 @@ export function StudioPanel({
             type="button"
             onClick={onClose}
             aria-label="Close Solana Desk drawer"
-            className="min-h-[36px] min-w-[36px] rounded-xl bg-[#0B0B0E] hover:bg-white/[0.08] border border-white/[0.08] text-[#8E8E98] hover:text-white flex items-center justify-center transition-colors shrink-0"
+            className="min-h-[36px] min-w-[36px] rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-500 hover:text-slate-900 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] dark:border-white/[0.08] dark:text-[#8E8E98] dark:hover:text-white flex items-center justify-center transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -405,24 +407,24 @@ export function StudioPanel({
             {activeTab === "briefs" && (
               <div className="space-y-5">
                 {briefError && (
-                  <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3.5 text-xs text-red-300">
+                  <div className="rounded-xl bg-red-50 border border-red-200 text-red-700 dark:bg-red-500/10 dark:border-red-500/30 p-3.5 text-xs dark:text-red-300">
                     {briefError}
                   </div>
                 )}
 
                 {!morningBrief ? (
-                  <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-5 space-y-3.5">
-                    <h3 className="text-sm font-semibold text-white">
+                  <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-5 space-y-3.5 shadow-xs dark:shadow-none">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                       Morning Brief
                     </h3>
-                    <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                    <p className="text-xs text-slate-600 dark:text-[#A1A1AA] leading-relaxed">
                       Pull live CoinGecko market snapshot, trending coins, portfolio vs mandate guardrails, and today's decision prompt.
                     </p>
                     <button
                       type="button"
                       onClick={handleRunBrief}
                       disabled={loadingBrief}
-                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold active:scale-[0.99] transition-all flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-50"
+                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold active:scale-[0.99] transition-all flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-50"
                     >
                       {loadingBrief && (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -434,10 +436,10 @@ export function StudioPanel({
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <div>
-                        <h3 className="text-sm font-semibold text-white">
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                           Morning Brief
                         </h3>
-                        <p className="text-[11px] text-[#71717A] tabular-nums tabular-nums">
+                        <p className="text-[11px] text-slate-500 dark:text-[#71717A] tabular-nums">
                           {new Date(morningBrief.generated_at).toLocaleString()}
                         </p>
                       </div>
@@ -445,20 +447,20 @@ export function StudioPanel({
                         type="button"
                         onClick={handleRunBrief}
                         disabled={loadingBrief}
-                        className="min-h-[36px] px-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-xs font-medium text-white whitespace-nowrap active:scale-95 transition-all"
+                        className="min-h-[36px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-xs font-medium dark:text-white whitespace-nowrap active:scale-95 transition-all"
                       >
                         {loadingBrief ? "Refreshing..." : "Refresh"}
                       </button>
                     </div>
 
-                    <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-2.5">
+                    <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-2.5 shadow-xs dark:shadow-none">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-white">
+                        <span className="font-semibold text-slate-900 dark:text-white">
                           Market Snapshot
                         </span>
                         {morningBrief.market_snapshot.btc_dominance_pct !==
                           null && (
-                          <span className="tabular-nums text-[#8E8E98] tabular-nums">
+                          <span className="tabular-nums text-slate-500 dark:text-[#8E8E98]">
                             BTC Dom{" "}
                             {morningBrief.market_snapshot.btc_dominance_pct.toFixed(
                               1
@@ -467,17 +469,17 @@ export function StudioPanel({
                           </span>
                         )}
                       </div>
-                      <div className="divide-y divide-white/[0.06]">
+                      <div className="divide-y divide-slate-100 dark:divide-white/[0.06]">
                         {morningBrief.market_snapshot.coins.map((c) => (
                           <div
                             key={c.id}
                             className="py-2 flex items-center justify-between text-xs"
                           >
-                            <span className="font-medium text-white">
+                            <span className="font-medium text-slate-900 dark:text-white">
                               {c.symbol}
                             </span>
-                            <div className="tabular-nums tabular-nums flex items-center gap-3">
-                              <span className="text-[#F4F4F5]">
+                            <div className="tabular-nums flex items-center gap-3">
+                              <span className="text-slate-800 dark:text-[#F4F4F5]">
                                 $
                                 {c.price.toLocaleString(undefined, {
                                   maximumFractionDigits: 4,
@@ -486,8 +488,8 @@ export function StudioPanel({
                               <span
                                 className={
                                   c.change_24h >= 0
-                                    ? "text-emerald-400"
-                                    : "text-red-400"
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : "text-red-600 dark:text-red-400"
                                 }
                               >
                                 {c.change_24h >= 0 ? "+" : ""}
@@ -499,8 +501,8 @@ export function StudioPanel({
                       </div>
                     </div>
 
-                    <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-2">
-                      <h4 className="text-xs font-semibold text-white">
+                    <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-2 shadow-xs dark:shadow-none">
+                      <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
                         Trending
                       </h4>
                       <div className="space-y-1.5">
@@ -509,11 +511,13 @@ export function StudioPanel({
                             key={t.id}
                             className="flex items-center justify-between text-xs py-0.5"
                           >
-                            <span className="text-[#F4F4F5]">
+                            <span className="text-slate-900 dark:text-[#F4F4F5]">
                               {t.symbol}{" "}
-                              <span className="text-[#71717A]">· {t.name}</span>
+                              <span className="text-slate-500 dark:text-[#71717A]">
+                                · {t.name}
+                              </span>
                             </span>
-                            <span className="tabular-nums text-[#8E8E98] tabular-nums">
+                            <span className="tabular-nums text-slate-500 dark:text-[#8E8E98]">
                               {t.market_cap_rank
                                 ? `#${t.market_cap_rank}`
                                 : "—"}
@@ -523,26 +527,26 @@ export function StudioPanel({
                       </div>
                     </div>
 
-                    <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-1.5">
-                      <h4 className="text-xs font-semibold text-white">
+                    <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-1.5 shadow-xs dark:shadow-none">
+                      <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
                         Upcoming News
                       </h4>
-                      <p className="text-xs text-[#8E8E98] leading-relaxed">
+                      <p className="text-xs text-slate-600 dark:text-[#8E8E98] leading-relaxed">
                         {morningBrief.upcoming_news.note}
                       </p>
                     </div>
 
-                    <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-2">
+                    <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-2 shadow-xs dark:shadow-none">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-white">
+                        <span className="font-semibold text-slate-900 dark:text-white">
                           Portfolio vs Mandate
                         </span>
                         <span
                           className={`font-semibold ${
                             morningBrief.portfolio_vs_mandate.alerts.length ===
                             0
-                              ? "text-emerald-400"
-                              : "text-red-400"
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-red-600 dark:text-red-400"
                           }`}
                         >
                           {morningBrief.portfolio_vs_mandate.alerts.length === 0
@@ -550,7 +554,7 @@ export function StudioPanel({
                             : "Alert Active"}
                         </span>
                       </div>
-                      <div className="text-xs text-[#8E8E98] tabular-nums tabular-nums">
+                      <div className="text-xs text-slate-500 dark:text-[#8E8E98] tabular-nums">
                         $
                         {morningBrief.portfolio_vs_mandate.total_value.toLocaleString()}{" "}
                         · Cash {morningBrief.portfolio_vs_mandate.cash_pct}% ·
@@ -559,18 +563,21 @@ export function StudioPanel({
                       </div>
                       {morningBrief.portfolio_vs_mandate.alerts.map(
                         (alert, idx) => (
-                          <p key={idx} className="text-xs text-red-400">
+                          <p
+                            key={idx}
+                            className="text-xs text-red-600 dark:text-red-400"
+                          >
                             • {alert}
                           </p>
                         )
                       )}
                     </div>
 
-                    <div className="rounded-2xl bg-[#111116] border border-white/[0.14] p-4 space-y-3">
-                      <div className="text-xs font-semibold text-white">
+                    <div className="rounded-2xl bg-slate-100 dark:bg-[#111116] border border-slate-200 dark:border-white/[0.14] p-4 space-y-3">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white">
                         Decision Prompt
                       </div>
-                      <p className="text-xs text-[#D4D4D8] leading-relaxed">
+                      <p className="text-xs text-slate-700 dark:text-[#D4D4D8] leading-relaxed">
                         {morningBrief.decision_prompt}
                       </p>
                       <button
@@ -580,7 +587,7 @@ export function StudioPanel({
                             "Let's walk through today's morning brief decision prompt."
                           )
                         }
-                        className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold active:scale-[0.99] transition-all whitespace-nowrap"
+                        className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold active:scale-[0.99] transition-all whitespace-nowrap"
                       >
                         Discuss with Henzy
                       </button>
@@ -588,106 +595,110 @@ export function StudioPanel({
                   </div>
                 )}
                 {/* Divider between Morning Brief and After Report */}
-                <div className="border-t border-white/[0.08] pt-4 space-y-4">
-                {reportError && (
-                  <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3.5 text-xs text-red-300">
-                    {reportError}
-                  </div>
-                )}
+                <div className="border-t border-slate-200 dark:border-white/[0.08] pt-4 space-y-4">
+                  {reportError && (
+                    <div className="rounded-xl bg-red-50 border border-red-200 text-red-700 dark:bg-red-500/10 dark:border-red-500/30 p-3.5 text-xs dark:text-red-300">
+                      {reportError}
+                    </div>
+                  )}
 
-                {!afterReport ? (
-                  <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-5 space-y-3.5">
-                    <h3 className="text-sm font-semibold text-white">
-                      After Report
-                    </h3>
-                    <p className="text-xs text-[#A1A1AA] leading-relaxed">
-                      Evaluate your latest paper execution against live CoinGecko prices and extract one clear lesson.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={handleRunAfterReport}
-                      disabled={loadingReport}
-                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold active:scale-[0.99] transition-all flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-50"
-                    >
-                      {loadingReport && (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      )}
-                      <span>Generate After Report</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-semibold text-white">
-                          After Report
-                        </h3>
-                        <p className="text-[11px] text-[#71717A] tabular-nums tabular-nums">
-                          {new Date(afterReport.generated_at).toLocaleString()}
-                        </p>
-                      </div>
+                  {!afterReport ? (
+                    <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-5 space-y-3.5 shadow-xs dark:shadow-none">
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                        After Report
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-[#A1A1AA] leading-relaxed">
+                        Evaluate your latest paper execution against live CoinGecko prices and extract one clear lesson.
+                      </p>
                       <button
                         type="button"
                         onClick={handleRunAfterReport}
                         disabled={loadingReport}
-                        className="min-h-[36px] px-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-xs font-medium text-white whitespace-nowrap active:scale-95 transition-all"
+                        className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold active:scale-[0.99] transition-all flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-50"
                       >
-                        {loadingReport ? "Refreshing..." : "Refresh"}
+                        {loadingReport && (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        )}
+                        <span>Generate After Report</span>
                       </button>
                     </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                            After Report
+                          </h3>
+                          <p className="text-[11px] text-slate-500 dark:text-[#71717A] tabular-nums">
+                            {new Date(afterReport.generated_at).toLocaleString()}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleRunAfterReport}
+                          disabled={loadingReport}
+                          className="min-h-[36px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-xs font-medium dark:text-white whitespace-nowrap active:scale-95 transition-all"
+                        >
+                          {loadingReport ? "Refreshing..." : "Refresh"}
+                        </button>
+                      </div>
 
-                    <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-3 text-xs leading-relaxed">
-                      <div>
-                        <div className="text-[#8E8E98] font-medium mb-0.5">
-                          What happened
+                      <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-3 text-xs leading-relaxed shadow-xs dark:shadow-none">
+                        <div>
+                          <div className="text-slate-500 dark:text-[#8E8E98] font-medium mb-0.5">
+                            What happened
+                          </div>
+                          <p className="text-slate-900 dark:text-[#F4F4F5]">
+                            {afterReport.what_happened}
+                          </p>
                         </div>
-                        <p className="text-[#F4F4F5]">
-                          {afterReport.what_happened}
-                        </p>
-                      </div>
-                      <div className="pt-2.5 border-t border-white/[0.06]">
-                        <div className="text-[#8E8E98] font-medium mb-0.5">
-                          P&L
+                        <div className="pt-2.5 border-t border-slate-100 dark:border-white/[0.06]">
+                          <div className="text-slate-500 dark:text-[#8E8E98] font-medium mb-0.5">
+                            P&amp;L
+                          </div>
+                          <p className="text-slate-900 dark:text-white tabular-nums">
+                            {afterReport.pnl}
+                          </p>
                         </div>
-                        <p className="text-white tabular-nums tabular-nums">
-                          {afterReport.pnl}
-                        </p>
-                      </div>
-                      <div className="pt-2.5 border-t border-white/[0.06]">
-                        <div className="text-emerald-400 font-medium mb-0.5">
-                          What went right
+                        <div className="pt-2.5 border-t border-slate-100 dark:border-white/[0.06]">
+                          <div className="text-emerald-600 dark:text-emerald-400 font-medium mb-0.5">
+                            What went right
+                          </div>
+                          <p className="text-slate-900 dark:text-[#F4F4F5]">
+                            {afterReport.right}
+                          </p>
                         </div>
-                        <p className="text-[#F4F4F5]">{afterReport.right}</p>
-                      </div>
-                      <div className="pt-2.5 border-t border-white/[0.06]">
-                        <div className="text-amber-300 font-medium mb-0.5">
-                          What went wrong
+                        <div className="pt-2.5 border-t border-slate-100 dark:border-white/[0.06]">
+                          <div className="text-amber-700 dark:text-amber-300 font-medium mb-0.5">
+                            What went wrong
+                          </div>
+                          <p className="text-slate-900 dark:text-[#F4F4F5]">
+                            {afterReport.wrong}
+                          </p>
                         </div>
-                        <p className="text-[#F4F4F5]">{afterReport.wrong}</p>
-                      </div>
-                      <div className="pt-2.5 border-t border-white/[0.06]">
-                        <div className="text-[#8E8E98] font-medium mb-0.5">
-                          One lesson
+                        <div className="pt-2.5 border-t border-slate-100 dark:border-white/[0.06]">
+                          <div className="text-slate-500 dark:text-[#8E8E98] font-medium mb-0.5">
+                            One lesson
+                          </div>
+                          <p className="text-slate-900 dark:text-white font-medium">
+                            {afterReport.lesson}
+                          </p>
                         </div>
-                        <p className="text-white font-medium">
-                          {afterReport.lesson}
-                        </p>
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onTriggerPrompt(
+                            "Draft a tweet based on my latest after report in my voice."
+                          )
+                        }
+                        className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold active:scale-[0.99] transition-all whitespace-nowrap"
+                      >
+                        Draft This as a Post
+                      </button>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onTriggerPrompt(
-                          "Draft a tweet based on my latest after report in my voice."
-                        )
-                      }
-                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold active:scale-[0.99] transition-all whitespace-nowrap"
-                    >
-                      Draft This as a Post
-                    </button>
-                  </div>
-                )}
+                  )}
                 </div>
               </div>
             )}
@@ -696,13 +707,14 @@ export function StudioPanel({
             {activeTab === "content" && (
               <div className="space-y-4">
                 {/* Creator Formats & Content Angles */}
-                <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-3.5">
+                <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-3.5 shadow-xs dark:shadow-none">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-xs font-semibold text-white">
+                    <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
                       Creator Profile &amp; Content Angles
                     </h3>
-                    <span className="text-[11px] text-[#8E8E98]">
-                      {contentAngles.length} angle{contentAngles.length === 1 ? "" : "s"}
+                    <span className="text-[11px] text-slate-500 dark:text-[#8E8E98]">
+                      {contentAngles.length} angle
+                      {contentAngles.length === 1 ? "" : "s"}
                     </span>
                   </div>
 
@@ -716,8 +728,8 @@ export function StudioPanel({
                           onClick={() => handleToggleCreatorFormat(fmt.id)}
                           className={`min-h-[28px] px-2.5 rounded-lg text-[11px] font-medium border transition-colors ${
                             active
-                              ? "bg-[#F4F4F5] text-black border-[#F4F4F5] font-semibold"
-                              : "bg-black text-[#8E8E98] border-white/[0.08] hover:text-white"
+                              ? "bg-slate-900 text-white border-slate-900 dark:bg-[#F4F4F5] dark:text-black dark:border-[#F4F4F5] font-semibold"
+                              : "bg-slate-50 text-slate-600 border-slate-200 hover:text-slate-900 dark:bg-black dark:text-[#8E8E98] dark:border-white/[0.08] dark:hover:text-white"
                           }`}
                         >
                           {fmt.label}
@@ -731,14 +743,14 @@ export function StudioPanel({
                       {contentAngles.map((angle) => (
                         <span
                           key={angle}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black border border-white/[0.1] text-[11px] text-[#E4E4E7]"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[11px] text-slate-800 dark:bg-black dark:border-white/[0.1] dark:text-[#E4E4E7]"
                         >
                           <span>{angle}</span>
                           <button
                             type="button"
                             onClick={() => handleRemoveAngle(angle)}
                             aria-label={`Remove angle ${angle}`}
-                            className="text-[#71717A] hover:text-red-400"
+                            className="text-slate-500 hover:text-red-600 dark:text-[#71717A] dark:hover:text-red-400"
                           >
                             ×
                           </button>
@@ -753,12 +765,12 @@ export function StudioPanel({
                       value={newAngleInput}
                       onChange={(e) => setNewAngleInput(e.target.value)}
                       placeholder="Add angle (e.g. Funding rate traps, Meme survival)..."
-                      className="flex-1 min-h-[36px] px-3 rounded-xl bg-black border border-white/[0.1] text-xs text-white placeholder:text-[#71717A] focus:outline-none focus:border-white/35"
+                      className="flex-1 min-h-[36px] px-3 rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-500 dark:bg-black dark:border-white/[0.1] dark:text-white dark:placeholder:text-[#71717A] focus:outline-none dark:focus:border-white/35"
                     />
                     <button
                       type="submit"
                       disabled={!newAngleInput.trim()}
-                      className="min-h-[36px] px-3 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-white disabled:opacity-40 whitespace-nowrap"
+                      className="min-h-[36px] px-3 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-900 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-xs font-medium dark:text-white disabled:opacity-40 whitespace-nowrap"
                     >
                       Add
                     </button>
@@ -768,26 +780,26 @@ export function StudioPanel({
                 {/* Interactive Draft Studio (Posts & Video Scripts) */}
                 <form
                   onSubmit={handleGenerateStudioDraft}
-                  className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-3"
+                  className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-3 shadow-xs dark:shadow-none"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-xs font-semibold text-white">
+                    <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
                       Draft Studio (Posts &amp; Scripts)
                     </h3>
-                    <span className="text-[11px] text-[#71717A]">
+                    <span className="text-[11px] text-slate-500 dark:text-[#71717A]">
                       {parsedSamples.length > 0 ? "Sample-matched" : "Angle-matched"}
                     </span>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
                     <label className="block">
-                      <span className="text-[11px] text-[#8E8E98] block mb-1">
+                      <span className="text-[11px] text-slate-500 dark:text-[#8E8E98] block mb-1">
                         Format
                       </span>
                       <select
                         value={draftFormat}
                         onChange={(e) => setDraftFormat(e.target.value)}
-                        className="w-full min-h-[38px] px-2.5 rounded-xl bg-black border border-white/[0.1] text-xs text-white focus:outline-none focus:border-white/35"
+                        className="w-full min-h-[38px] px-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900 focus:border-slate-500 dark:bg-black dark:border-white/[0.1] dark:text-white focus:outline-none dark:focus:border-white/35"
                       >
                         {DRAFT_FORMAT_OPTIONS.map((opt) => (
                           <option key={opt.id} value={opt.id}>
@@ -797,13 +809,13 @@ export function StudioPanel({
                       </select>
                     </label>
                     <label className="block">
-                      <span className="text-[11px] text-[#8E8E98] block mb-1">
+                      <span className="text-[11px] text-slate-500 dark:text-[#8E8E98] block mb-1">
                         Source Context
                       </span>
                       <select
                         value={draftSource}
                         onChange={(e) => setDraftSource(e.target.value)}
-                        className="w-full min-h-[38px] px-2.5 rounded-xl bg-black border border-white/[0.1] text-xs text-white focus:outline-none focus:border-white/35"
+                        className="w-full min-h-[38px] px-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900 focus:border-slate-500 dark:bg-black dark:border-white/[0.1] dark:text-white focus:outline-none dark:focus:border-white/35"
                       >
                         <option value="reflection">Market Reflection</option>
                         <option value="trade">Latest Paper Trade</option>
@@ -818,17 +830,19 @@ export function StudioPanel({
                     value={draftTopic}
                     onChange={(e) => setDraftTopic(e.target.value)}
                     placeholder="Topic or hook (leave blank to use your top content angle)..."
-                    className="w-full min-h-[38px] px-3 rounded-xl bg-black border border-white/[0.1] text-xs text-white placeholder:text-[#71717A] focus:outline-none focus:border-white/35"
+                    className="w-full min-h-[38px] px-3 rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-500 dark:bg-black dark:border-white/[0.1] dark:text-white dark:placeholder:text-[#71717A] focus:outline-none dark:focus:border-white/35"
                   />
 
                   {draftError && (
-                    <p className="text-xs text-red-400">{draftError}</p>
+                    <p className="text-xs text-red-600 dark:text-red-400">
+                      {draftError}
+                    </p>
                   )}
 
                   <button
                     type="submit"
                     disabled={draftingContent}
-                    className="w-full min-h-[42px] px-4 rounded-xl bg-[#F4F4F5] hover:bg-white text-black text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-45"
+                    className="w-full min-h-[42px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-45"
                   >
                     {draftingContent ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -844,12 +858,12 @@ export function StudioPanel({
                 </form>
 
                 {/* Writing Samples */}
-                <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-3">
+                <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-3 shadow-xs dark:shadow-none">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-xs font-semibold text-white">
+                    <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
                       Your Writing Samples
                     </h3>
-                    <span className="text-xs tabular-nums text-[#8E8E98]">
+                    <span className="text-xs tabular-nums text-slate-500 dark:text-[#8E8E98]">
                       {parsedSamples.length} post
                       {parsedSamples.length === 1 ? "" : "s"}
                     </span>
@@ -860,18 +874,20 @@ export function StudioPanel({
                     value={postsInput}
                     onChange={(e) => handlePostsChange(e.target.value)}
                     placeholder="Paste 2–3 posts so I can match your voice (separate each post with a blank line)..."
-                    className="w-full rounded-xl bg-black border border-white/[0.1] p-3 text-xs text-white placeholder:text-[#71717A] focus:outline-none focus:border-white/35 leading-relaxed transition-colors"
+                    className="w-full rounded-xl bg-slate-50 border border-slate-300 p-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-500 dark:bg-black dark:border-white/[0.1] dark:text-white dark:placeholder:text-[#71717A] focus:outline-none dark:focus:border-white/35 leading-relaxed transition-colors"
                   />
 
                   {voiceError && (
-                    <p className="text-xs text-red-400">{voiceError}</p>
+                    <p className="text-xs text-red-600 dark:text-red-400">
+                      {voiceError}
+                    </p>
                   )}
 
                   <button
                     type="button"
                     onClick={handleAnalyzeVoice}
                     disabled={analyzingVoice || parsedSamples.length === 0}
-                    className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] text-white text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-35"
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-900 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:border-white/[0.1] dark:text-white text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-35"
                   >
                     {analyzingVoice ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -885,12 +901,12 @@ export function StudioPanel({
                 </div>
 
                 {voiceProfile && (
-                  <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-3">
+                  <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-3 shadow-xs dark:shadow-none">
                     <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-xs font-semibold text-white">
+                      <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
                         Voice Profile ({voiceProfile.sample_count} samples)
                       </h4>
-                      <span className="text-[11px] tabular-nums text-[#71717A]">
+                      <span className="text-[11px] tabular-nums text-slate-500 dark:text-[#71717A]">
                         {new Date(voiceProfile.analyzed_at).toLocaleTimeString(
                           [],
                           {
@@ -902,67 +918,73 @@ export function StudioPanel({
                     </div>
 
                     {voiceProfile.voice_summary.length > 0 && (
-                      <ul className="space-y-1 text-xs text-emerald-400">
+                      <ul className="space-y-1 text-xs text-emerald-700 dark:text-emerald-400">
                         {voiceProfile.voice_summary.map((trait, idx) => (
                           <li key={idx}>• {trait}</li>
                         ))}
                       </ul>
                     )}
 
-                    <div className="grid grid-cols-2 gap-2.5 pt-2.5 border-t border-white/[0.06] text-xs">
+                    <div className="grid grid-cols-2 gap-2.5 pt-2.5 border-t border-slate-100 dark:border-white/[0.06] text-xs">
                       <div>
-                        <span className="text-[#71717A] block text-[11px]">
+                        <span className="text-slate-500 dark:text-[#71717A] block text-[11px]">
                           Avg words/post
                         </span>
-                        <span className="tabular-nums text-white">
+                        <span className="tabular-nums text-slate-900 dark:text-white">
                           {voiceProfile.avg_word_count}
                         </span>
                       </div>
                       <div>
-                        <span className="text-[#71717A] block text-[11px]">
+                        <span className="text-slate-500 dark:text-[#71717A] block text-[11px]">
                           Avg sentence
                         </span>
-                        <span className="tabular-nums text-white">
+                        <span className="tabular-nums text-slate-900 dark:text-white">
                           {voiceProfile.avg_sentence_length} words
                         </span>
                       </div>
                       <div>
-                        <span className="text-[#71717A] block text-[11px]">
+                        <span className="text-slate-500 dark:text-[#71717A] block text-[11px]">
                           Emojis
                         </span>
-                        <span className="text-[#F4F4F5]">
+                        <span className="text-slate-800 dark:text-[#F4F4F5]">
                           {voiceProfile.emoji_frequency}
                         </span>
                       </div>
                       <div>
-                        <span className="text-[#71717A] block text-[11px]">
+                        <span className="text-slate-500 dark:text-[#71717A] block text-[11px]">
                           Hashtags
                         </span>
-                        <span className="text-[#F4F4F5]">
+                        <span className="text-slate-800 dark:text-[#F4F4F5]">
                           {voiceProfile.hashtag_use}
                         </span>
                       </div>
                     </div>
 
-                    <div className="pt-2.5 border-t border-white/[0.06] space-y-1.5 text-xs">
+                    <div className="pt-2.5 border-t border-slate-100 dark:border-white/[0.06] space-y-1.5 text-xs">
                       <div>
-                        <span className="text-[#71717A]">Rhythm: </span>
-                        <span className="text-[#F4F4F5]">
+                        <span className="text-slate-500 dark:text-[#71717A]">
+                          Rhythm:{" "}
+                        </span>
+                        <span className="text-slate-800 dark:text-[#F4F4F5]">
                           {voiceProfile.sentence_rhythm}
                         </span>
                       </div>
                       {voiceProfile.slang_words.length > 0 && (
                         <div>
-                          <span className="text-[#71717A]">Vocabulary: </span>
-                          <span className="text-[#F4F4F5]">
+                          <span className="text-slate-500 dark:text-[#71717A]">
+                            Vocabulary:{" "}
+                          </span>
+                          <span className="text-slate-800 dark:text-[#F4F4F5]">
                             {voiceProfile.slang_words.join(", ")}
                           </span>
                         </div>
                       )}
                       {voiceProfile.signature_phrases.length > 0 && (
                         <div>
-                          <span className="text-[#71717A]">Signatures: </span>
-                          <span className="text-[#F4F4F5]">
+                          <span className="text-slate-500 dark:text-[#71717A]">
+                            Signatures:{" "}
+                          </span>
+                          <span className="text-slate-800 dark:text-[#F4F4F5]">
                             {voiceProfile.signature_phrases.join(" · ")}
                           </span>
                         </div>
@@ -972,11 +994,11 @@ export function StudioPanel({
                 )}
 
                 {/* Adaptive Memory Card */}
-                <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-3">
+                <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-3 shadow-xs dark:shadow-none">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <Brain className="w-3.5 h-3.5 text-[#D4D4D8] shrink-0" />
-                      <h4 className="text-xs font-semibold text-white truncate">
+                      <Brain className="w-3.5 h-3.5 text-slate-600 dark:text-[#D4D4D8] shrink-0" />
+                      <h4 className="text-xs font-semibold text-slate-900 dark:text-white truncate">
                         What Henzy Knows About You
                       </h4>
                     </div>
@@ -985,7 +1007,7 @@ export function StudioPanel({
                         type="button"
                         onClick={handleRefreshMemory}
                         disabled={learningMemory}
-                        className="min-h-[30px] px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[11px] font-medium text-[#E4E4E7] transition-colors whitespace-nowrap disabled:opacity-40"
+                        className="min-h-[30px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-[11px] font-medium dark:text-[#E4E4E7] transition-colors whitespace-nowrap disabled:opacity-40"
                       >
                         {learningMemory ? "Syncing..." : "Learn"}
                       </button>
@@ -995,7 +1017,7 @@ export function StudioPanel({
                           onClick={resetUserMemory}
                           title="Reset learned memory"
                           aria-label="Reset learned memory"
-                          className="min-h-[30px] min-w-[30px] rounded-lg hover:bg-white/[0.08] text-[#71717A] hover:text-red-400 flex items-center justify-center transition-colors"
+                          className="min-h-[30px] min-w-[30px] rounded-lg hover:bg-slate-100 text-slate-500 hover:text-red-600 dark:hover:bg-white/[0.08] dark:text-[#71717A] dark:hover:text-red-400 flex items-center justify-center transition-colors"
                         >
                           <RotateCcw className="w-3 h-3" />
                         </button>
@@ -1004,75 +1026,77 @@ export function StudioPanel({
                   </div>
 
                   {userMemory.learnedFactsCount === 0 ? (
-                    <p className="text-xs text-[#8E8E98] leading-relaxed">
+                    <p className="text-xs text-slate-500 dark:text-[#8E8E98] leading-relaxed">
                       As you talk to Henzy about your background, content angles, favorite setups, and tone preferences, Henzy adapts here automatically.
                     </p>
                   ) : (
                     <div className="space-y-2.5 text-xs">
                       {userMemory.preferredName && (
                         <div>
-                          <span className="text-[#71717A]">Call you: </span>
-                          <span className="text-white font-medium">
+                          <span className="text-slate-500 dark:text-[#71717A]">
+                            Call you:{" "}
+                          </span>
+                          <span className="text-slate-900 dark:text-white font-medium">
                             {userMemory.preferredName}
                           </span>
                         </div>
                       )}
                       {userMemory.tradingBackground && (
                         <div>
-                          <span className="text-[#71717A] block text-[11px]">
+                          <span className="text-slate-500 dark:text-[#71717A] block text-[11px]">
                             Trading background
                           </span>
-                          <p className="text-[#E4E4E7] leading-relaxed">
+                          <p className="text-slate-800 dark:text-[#E4E4E7] leading-relaxed">
                             {userMemory.tradingBackground}
                           </p>
                         </div>
                       )}
                       {userMemory.communicationStyle && (
                         <div>
-                          <span className="text-[#71717A] block text-[11px]">
+                          <span className="text-slate-500 dark:text-[#71717A] block text-[11px]">
                             How you talk &amp; preferred tone
                           </span>
-                          <p className="text-[#E4E4E7] leading-relaxed">
+                          <p className="text-slate-800 dark:text-[#E4E4E7] leading-relaxed">
                             {userMemory.communicationStyle}
                           </p>
                         </div>
                       )}
                       {userMemory.contentAngles.length > 0 && (
                         <div>
-                          <span className="text-[#71717A] block text-[11px]">
+                          <span className="text-slate-500 dark:text-[#71717A] block text-[11px]">
                             Learned content angles
                           </span>
-                          <p className="text-[#F4F4F5] leading-relaxed">
+                          <p className="text-slate-900 dark:text-[#F4F4F5] leading-relaxed">
                             {userMemory.contentAngles.join(" · ")}
                           </p>
                         </div>
                       )}
                       {userMemory.likesAndPreferences.length > 0 && (
                         <div>
-                          <span className="text-[#71717A] block text-[11px]">
+                          <span className="text-slate-500 dark:text-[#71717A] block text-[11px]">
                             Likes &amp; preferences
                           </span>
-                          <p className="text-emerald-300/90 leading-relaxed">
+                          <p className="text-emerald-700 dark:text-emerald-300/90 leading-relaxed">
                             {userMemory.likesAndPreferences.join(" · ")}
                           </p>
                         </div>
                       )}
                       {userMemory.dislikesOrAvoid.length > 0 && (
                         <div>
-                          <span className="text-[#71717A] block text-[11px]">
+                          <span className="text-slate-500 dark:text-[#71717A] block text-[11px]">
                             Avoids / dislikes
                           </span>
-                          <p className="text-amber-300/90 leading-relaxed">
+                          <p className="text-amber-700 dark:text-amber-300/90 leading-relaxed">
                             {userMemory.dislikesOrAvoid.join(" · ")}
                           </p>
                         </div>
                       )}
                       {userMemory.memorableExperiences.length > 0 && (
                         <div>
-                          <span className="text-[#71717A] block text-[11px]">
+                          <span className="text-slate-500 dark:text-[#71717A] block text-[11px]">
                             Past trading experiences
                           </span>
-                          <ul className="space-y-0.5 text-[#D4D4D8]">
+                          <ul className="space-y-0.5 text-slate-700 dark:text-[#D4D4D8]">
                             {userMemory.memorableExperiences.map((exp, idx) => (
                               <li key={idx}>• {exp}</li>
                             ))}
@@ -1081,8 +1105,10 @@ export function StudioPanel({
                       )}
                       {userMemory.favoriteAssets.length > 0 && (
                         <div>
-                          <span className="text-[#71717A]">Assets watched: </span>
-                          <span className="text-white tabular-nums">
+                          <span className="text-slate-500 dark:text-[#71717A]">
+                            Assets watched:{" "}
+                          </span>
+                          <span className="text-slate-900 dark:text-white tabular-nums">
                             {userMemory.favoriteAssets.join(" · ")}
                           </span>
                         </div>
@@ -1092,11 +1118,11 @@ export function StudioPanel({
                 </div>
 
                 <div className="space-y-2.5">
-                  <h4 className="text-xs font-semibold text-white">
+                  <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
                     Drafted Posts &amp; Scripts ({drafts.length})
                   </h4>
                   {drafts.length === 0 ? (
-                    <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 text-xs text-[#8E8E98] flex items-center gap-2">
+                    <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 text-xs text-slate-500 dark:text-[#8E8E98] flex items-center gap-2 shadow-xs dark:shadow-none">
                       <FileText className="w-4 h-4 shrink-0" />
                       <span>
                         Generate a post or video script above, or ask Henzy in chat.
@@ -1106,9 +1132,9 @@ export function StudioPanel({
                     drafts.map((d) => (
                       <div
                         key={d.id}
-                        className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 space-y-2.5"
+                        className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-2.5 shadow-xs dark:shadow-none"
                       >
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#8E8E98]">
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#8E8E98]">
                           <span className="truncate">
                             {d.format} · {d.topic} · {d.studied_posts_count}{" "}
                             samples
@@ -1116,12 +1142,14 @@ export function StudioPanel({
                           <button
                             type="button"
                             onClick={() => handleCopyDraft(d.id, d.draft)}
-                            className="min-h-[32px] px-2 flex items-center gap-1 text-white hover:text-[#D4D4D8] shrink-0"
+                            className="min-h-[32px] px-2 flex items-center gap-1 text-slate-900 hover:text-slate-600 dark:text-white dark:hover:text-[#D4D4D8] shrink-0"
                           >
                             {copiedId === d.id ? (
                               <>
-                                <Check className="w-3 h-3 text-emerald-400" />
-                                <span className="text-emerald-400">Copied</span>
+                                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                <span className="text-emerald-600 dark:text-emerald-400">
+                                  Copied
+                                </span>
                               </>
                             ) : (
                               <>
@@ -1131,7 +1159,7 @@ export function StudioPanel({
                             )}
                           </button>
                         </div>
-                        <p className="text-xs text-[#F4F4F5] whitespace-pre-wrap leading-relaxed">
+                        <p className="text-xs text-slate-800 dark:text-[#F4F4F5] whitespace-pre-wrap leading-relaxed">
                           {d.draft}
                         </p>
                       </div>
@@ -1139,17 +1167,17 @@ export function StudioPanel({
                   )}
                 </div>
                 {/* Collapsible Activity Log inside Studio */}
-                <div className="pt-2 border-t border-white/[0.08] space-y-3">
+                <div className="pt-2 border-t border-slate-200 dark:border-white/[0.08] space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
                       onClick={() => setShowAuditLog((v) => !v)}
-                      className="min-h-[34px] flex items-center gap-1.5 text-xs font-semibold text-[#D4D4D8] hover:text-white transition-colors"
+                      className="min-h-[34px] flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 dark:text-[#D4D4D8] dark:hover:text-white transition-colors"
                     >
                       {showAuditLog ? (
-                        <ChevronDown className="w-3.5 h-3.5 text-[#8E8E98]" />
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-500 dark:text-[#8E8E98]" />
                       ) : (
-                        <ChevronRight className="w-3.5 h-3.5 text-[#8E8E98]" />
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-500 dark:text-[#8E8E98]" />
                       )}
                       <span>Activity Log ({auditLog.length})</span>
                     </button>
@@ -1157,7 +1185,7 @@ export function StudioPanel({
                       <button
                         type="button"
                         onClick={clearAuditLog}
-                        className="min-h-[30px] px-2 text-xs text-[#8E8E98] hover:text-red-400 flex items-center gap-1"
+                        className="min-h-[30px] px-2 text-xs text-slate-500 hover:text-red-600 dark:text-[#8E8E98] dark:hover:text-red-400 flex items-center gap-1"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>Clear</span>
@@ -1168,7 +1196,7 @@ export function StudioPanel({
                   {showAuditLog && (
                     <>
                       {auditLog.length === 0 ? (
-                        <div className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-4 text-xs text-[#8E8E98]">
+                        <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 text-xs text-slate-500 dark:text-[#8E8E98]">
                           Every tool call, CoinGecko fetch, wallet read, and mandate check appears here with timestamped inputs and outputs.
                         </div>
                       ) : (
@@ -1178,7 +1206,7 @@ export function StudioPanel({
                             return (
                               <div
                                 key={entry.id}
-                                className="rounded-2xl bg-[#0B0B0E] border border-white/[0.08] p-3.5 text-xs"
+                                className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-3.5 text-xs"
                               >
                                 <button
                                   type="button"
@@ -1188,17 +1216,17 @@ export function StudioPanel({
                                   className="w-full min-h-[36px] text-left flex items-start justify-between gap-2"
                                 >
                                   <div className="min-w-0 space-y-1">
-                                    <div className="flex items-center gap-1.5 tabular-nums text-white">
+                                    <div className="flex items-center gap-1.5 tabular-nums text-slate-900 dark:text-white">
                                       {isOpen ? (
-                                        <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[#8E8E98]" />
+                                        <ChevronDown className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-[#8E8E98]" />
                                       ) : (
-                                        <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[#8E8E98]" />
+                                        <ChevronRight className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-[#8E8E98]" />
                                       )}
                                       <span className="font-semibold truncate">
                                         {entry.tool_name}
                                       </span>
                                     </div>
-                                    <div className="text-[11px] text-[#71717A] pl-5">
+                                    <div className="text-[11px] text-slate-500 dark:text-[#71717A] pl-5">
                                       {entry.data_source} ·{" "}
                                       <span className="tabular-nums">
                                         {new Date(
@@ -1217,8 +1245,8 @@ export function StudioPanel({
                                       <span
                                         className={`text-[11px] tabular-nums font-semibold shrink-0 ${
                                           entry.mandate_status === "PASS"
-                                            ? "text-emerald-400"
-                                            : "text-red-400"
+                                            ? "text-emerald-600 dark:text-emerald-400"
+                                            : "text-red-600 dark:text-red-400"
                                         }`}
                                       >
                                         {entry.mandate_status}
@@ -1226,25 +1254,25 @@ export function StudioPanel({
                                     )}
                                 </button>
 
-                                <p className="text-[11px] text-[#D4D4D8] mt-1.5 pl-5 leading-relaxed">
+                                <p className="text-[11px] text-slate-700 dark:text-[#D4D4D8] mt-1.5 pl-5 leading-relaxed">
                                   {entry.output_summary}
                                 </p>
 
                                 {isOpen && (
-                                  <div className="mt-2.5 pt-2.5 border-t border-white/[0.06] space-y-2 pl-5">
+                                  <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/[0.06] space-y-2 pl-5">
                                     <div>
-                                      <div className="text-[10px] text-[#71717A] mb-1">
+                                      <div className="text-[10px] text-slate-500 dark:text-[#71717A] mb-1">
                                         Input
                                       </div>
-                                      <pre className="p-2.5 rounded-xl bg-black text-[10px] font-mono text-[#D4D4D8] overflow-x-auto">
+                                      <pre className="p-2.5 rounded-xl bg-slate-100 dark:bg-black text-[10px] font-mono text-slate-800 dark:text-[#D4D4D8] overflow-x-auto">
                                         {JSON.stringify(entry.input, null, 2)}
                                       </pre>
                                     </div>
                                     <div>
-                                      <div className="text-[10px] text-[#71717A] mb-1">
+                                      <div className="text-[10px] text-slate-500 dark:text-[#71717A] mb-1">
                                         Output
                                       </div>
-                                      <pre className="p-2.5 rounded-xl bg-black text-[10px] font-mono text-[#D4D4D8] overflow-x-auto max-h-48">
+                                      <pre className="p-2.5 rounded-xl bg-slate-100 dark:bg-black text-[10px] font-mono text-slate-800 dark:text-[#D4D4D8] overflow-x-auto max-h-48">
                                         {JSON.stringify(entry.output, null, 2)}
                                       </pre>
                                     </div>
@@ -1265,7 +1293,7 @@ export function StudioPanel({
       </div>
 
       {/* CoinGecko Attribution Footer */}
-      <footer className="px-4 py-3 border-t border-white/[0.07] text-[11px] text-[#71717A] flex items-center justify-between gap-2">
+      <footer className="px-4 py-3 border-t border-slate-200 dark:border-white/[0.07] text-[11px] text-slate-500 dark:text-[#71717A] flex items-center justify-between gap-2">
         <span>Data by CoinGecko API</span>
         <span className="tabular-nums">
           {morningBrief?.generated_at
