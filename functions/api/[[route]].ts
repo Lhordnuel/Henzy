@@ -14,16 +14,20 @@ import {
   type SolanaRugAnalysisResult,
 } from "../../src/server/solanaRugCore";
 
-interface CFEnv {
+export interface CFEnv {
   GEMINI_API_KEY?: string;
   GOOGLE_GENERATIVE_AI_API_KEY?: string;
   API_KEY?: string;
   VITE_COINGECKO_KEY?: string;
   COINGECKO_API_KEY?: string;
+  SOLANA_RPC_URL?: string;
   VITE_SOLANA_RPC_URL?: string;
+  ASSETS?: {
+    fetch(request: Request): Promise<Response>;
+  };
 }
 
-interface CFContext {
+export interface CFContext {
   request: Request;
   env: CFEnv;
   waitUntil?: (promise: Promise<unknown>) => void;
@@ -104,7 +108,7 @@ function formatGeminiStatusError(
   if (fatalKeyError) {
     return {
       message:
-        "Invalid, restricted, or expired GEMINI_API_KEY on Cloudflare. Check Cloudflare Pages → Settings → Variables and Secrets and redeploy.",
+        "Invalid, restricted, or expired GEMINI_API_KEY on Cloudflare. Check Cloudflare → Settings → Variables and Secrets and redeploy.",
       status: status === 403 ? 403 : 401,
       transient: false,
       fatalKeyError: true,
@@ -163,7 +167,7 @@ async function generateGeminiJsonWithFallback(
   if (!apiKey) {
     throw Object.assign(
       new Error(
-        "GEMINI_API_KEY is not configured on Cloudflare. Add GEMINI_API_KEY in Cloudflare Pages → Settings → Variables and Secrets."
+        "GEMINI_API_KEY is not configured on Cloudflare. Add GEMINI_API_KEY in Cloudflare → Settings → Variables and Secrets."
       ),
       { status: 500 }
     );
@@ -285,7 +289,7 @@ async function handleGeminiStream(
     return jsonResponse(
       {
         error:
-          "GEMINI_API_KEY is not configured. Add GEMINI_API_KEY in Cloudflare Pages → Settings → Variables and Secrets.",
+          "GEMINI_API_KEY is not configured. Add GEMINI_API_KEY in Cloudflare → Settings → Variables and Secrets.",
       },
       500
     );
@@ -1075,7 +1079,7 @@ async function handleSolanaWallet(url: URL, env: CFEnv): Promise<Response> {
   };
 
   const rpcUrls = [
-    env.VITE_SOLANA_RPC_URL?.trim(),
+    env.SOLANA_RPC_URL?.trim() || env.VITE_SOLANA_RPC_URL?.trim(),
     "https://solana-rpc.publicnode.com",
     "https://api.mainnet-beta.solana.com",
   ].filter((u): u is string => Boolean(u && !u.startsWith("MY_")));
@@ -1220,7 +1224,8 @@ async function handleSolanaRugAnalyze(
     return jsonResponse({ ...cached.payload, cached: true });
   }
 
-  const customRpc = env.VITE_SOLANA_RPC_URL?.trim();
+  const customRpc =
+    env.SOLANA_RPC_URL?.trim() || env.VITE_SOLANA_RPC_URL?.trim();
   const cgKey = (env.VITE_COINGECKO_KEY || env.COINGECKO_API_KEY)?.trim();
 
   const [onChain, market] = await Promise.all([
@@ -1308,7 +1313,7 @@ export async function onRequest(context: CFContext): Promise<Response> {
     const basePayload = {
       ok: true,
       hasGeminiKey,
-      runtime: "cloudflare-pages",
+      runtime: env.ASSETS ? "cloudflare-worker" : "cloudflare-pages",
       modelPrimary: VALID_GEMINI_PRIMARY_MODEL,
       modelFallback: VALID_GEMINI_FALLBACK_MODEL,
     };
@@ -1325,7 +1330,7 @@ export async function onRequest(context: CFContext): Promise<Response> {
           ok: false,
           status: 500,
           error:
-            "GEMINI_API_KEY is not configured on Cloudflare Pages. Add it under Settings → Variables and Secrets and redeploy.",
+            "GEMINI_API_KEY is not configured on Cloudflare. Add it under Settings → Variables and Secrets and redeploy.",
         },
       });
     }
