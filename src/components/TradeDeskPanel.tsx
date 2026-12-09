@@ -1,6 +1,5 @@
 import {
   AlertTriangle,
-  CheckCircle2,
   Loader2,
   Maximize2,
   Search,
@@ -8,12 +7,7 @@ import {
   ShieldCheck,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ALPACA_CRYPTO_PAIRS,
-  type AlpacaDeskStatus,
-  fetchAlpacaStatus,
-} from "../services/alpaca";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   type OhlcCandle,
   fetchCoinMarketData,
@@ -31,7 +25,6 @@ import {
   runMemeResearch,
   runPreSwapSafetyCheck,
 } from "../services/memeResearch";
-import { PERP_CONTRACTS, fetchPerpMarkets } from "../services/perps";
 import {
   checkMandate,
   getLivePaperPortfolio,
@@ -42,13 +35,15 @@ import type {
   JupiterQuoteSummary,
   MandateCheckResult,
   MemeResearchReport,
-  PerpMarketItem,
   PortfolioSnapshot,
+  SolanaLaunchItem,
   SolanaPreSwapSafety,
   SolanaRadarItem,
   TradingMarketFocus,
 } from "../types/henzy";
+import { NewLaunchesFeed } from "./NewLaunchesFeed";
 import { type ChartTimeframe, PriceChart } from "./PriceChart";
+import { RugAnalyzerPanel } from "./RugAnalyzerPanel";
 import { SolanaRadar } from "./SolanaRadar";
 
 interface AssetItem {
@@ -56,10 +51,7 @@ interface AssetItem {
   name: string;
   coinId: string;
   mint?: string;
-  alpacaPair?: string;
   isMeme?: boolean;
-  isPerp?: boolean;
-  baseAsset?: string;
 }
 
 const SPOT_ASSETS: AssetItem[] = [
@@ -68,7 +60,6 @@ const SPOT_ASSETS: AssetItem[] = [
     name: "Solana",
     coinId: "solana",
     mint: "So11111111111111111111111111111111111111112",
-    alpacaPair: "SOL/USD",
   },
   {
     symbol: "JUP",
@@ -94,8 +85,6 @@ const SPOT_ASSETS: AssetItem[] = [
     coinId: "jito-governance-token",
     mint: "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
   },
-  { symbol: "BTC", name: "Bitcoin", coinId: "bitcoin", alpacaPair: "BTC/USD" },
-  { symbol: "ETH", name: "Ethereum", coinId: "ethereum", alpacaPair: "ETH/USD" },
 ];
 
 const MEME_ASSETS: AssetItem[] = [
@@ -143,14 +132,6 @@ const MEME_ASSETS: AssetItem[] = [
   },
 ];
 
-const PERP_ASSETS: AssetItem[] = PERP_CONTRACTS.map((c) => ({
-  symbol: c.perpSymbol,
-  name: c.name,
-  coinId: c.coinId,
-  baseAsset: c.baseSymbol,
-  isPerp: true,
-}));
-
 const TIMEFRAME_DAYS: Record<ChartTimeframe, number> = {
   "24H": 1,
   "7D": 7,
@@ -160,14 +141,6 @@ const TIMEFRAME_DAYS: Record<ChartTimeframe, number> = {
   "5Y": 1825,
   ALL: 9999,
 };
-
-function formatCompactUsd(val: number): string {
-  if (!Number.isFinite(val) || val <= 0) return "$0";
-  if (val >= 1_000_000_000) return `$${(val / 1_000_000_000).toFixed(2)}B`;
-  if (val >= 1_000_000) return `$${(val / 1_000_000).toFixed(2)}M`;
-  if (val >= 1_000) return `$${(val / 1_000).toFixed(1)}K`;
-  return `$${val.toFixed(0)}`;
-}
 
 function formatPriceUsd(val: number): string {
   if (!Number.isFinite(val) || val <= 0) return "$0.00";
@@ -208,20 +181,23 @@ function buildDexFallbackCandles(report: MemeResearchReport): OhlcCandle[] {
 interface TradeDeskPanelProps {
   onTriggerPrompt: (prompt: string) => void;
   onOpenFullChart?: () => void;
+  scanMintRequest?: string | null;
+  onScanMintConsumed?: () => void;
 }
 
-type DeskSection = "ticket" | "research" | "radar";
-type MarketSubMode = "spot" | "perps" | "memes";
+type DeskSection = "rug" | "launches" | "ticket" | "radar";
+type MarketSubMode = "spot" | "memes";
 
 function resolveSubModeFromFocus(focus: TradingMarketFocus): MarketSubMode {
   if (focus === "meme") return "memes";
-  if (focus === "perpetual") return "perps";
   return "spot";
 }
 
 export function TradeDeskPanel({
   onTriggerPrompt,
   onOpenFullChart,
+  scanMintRequest,
+  onScanMintConsumed,
 }: TradeDeskPanelProps) {
   const [tradingFocus, setTradingFocus] = useState<TradingMarketFocus>(
     () => loadOnboarding().tradingFocus
@@ -230,11 +206,10 @@ export function TradeDeskPanel({
     resolveSubModeFromFocus(loadOnboarding().tradingFocus)
   );
 
-  const activeWatchlist = useMemo(() => {
-    if (subMode === "memes") return MEME_ASSETS;
-    if (subMode === "perps") return PERP_ASSETS;
-    return SPOT_ASSETS;
-  }, [subMode]);
+  const activeWatchlist = useMemo(
+    () => (subMode === "memes" ? MEME_ASSETS : SPOT_ASSETS),
+    [subMode]
+  );
 
   const [selectedAsset, setSelectedAsset] = useState<AssetItem>(
     () => activeWatchlist[0]
@@ -255,20 +230,14 @@ export function TradeDeskPanel({
   const [portfolioSnap, setPortfolioSnap] = useState<PortfolioSnapshot | null>(
     null
   );
-  const [alpacaStatus, setAlpacaStatus] = useState<AlpacaDeskStatus | null>(
-    null
-  );
-  const [perpMarkets, setPerpMarkets] = useState<PerpMarketItem[]>([]);
-  const [section, setSection] = useState<DeskSection>("ticket");
+  const [section, setSection] = useState<DeskSection>("rug");
+  const [activeScanMint, setActiveScanMint] = useState<string | null>(null);
 
-  // Unified Order Ticket State
+  // Paper Order Ticket State
   const [side, setSide] = useState<"buy" | "sell">("buy");
-  const [perpDirection, setPerpDirection] = useState<"long" | "short">("long");
-  const [perpLeverage, setPerpLeverage] = useState<number>(3);
-  const [amountUsd, setAmountUsd] = useState<number>(250);
+  const [amountUsd, setAmountUsd] = useState<number>(100);
   const [checking, setChecking] = useState(false);
   const [executing, setExecuting] = useState(false);
-  const [closingKey, setClosingKey] = useState<string | null>(null);
   const [jupQuote, setJupQuote] = useState<JupiterQuoteSummary | null>(null);
   const [safetyCheck, setSafetyCheck] = useState<SolanaPreSwapSafety | null>(
     null
@@ -278,11 +247,7 @@ export function TradeDeskPanel({
   );
   const [orderNotice, setOrderNotice] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<string | null>(null);
-
-  // Meme & Pre-Swap Safety Research State
-  const [memeLoading, setMemeLoading] = useState(false);
   const [memeError, setMemeError] = useState<string | null>(null);
-  const [memeReport, setMemeReport] = useState<MemeResearchReport | null>(null);
 
   const loadPortfolioState = useCallback(() => {
     getLivePaperPortfolio()
@@ -291,7 +256,6 @@ export function TradeDeskPanel({
   }, []);
 
   useEffect(() => {
-    fetchAlpacaStatus().then(setAlpacaStatus).catch(() => {});
     loadPortfolioState();
     const onState = () => {
       loadPortfolioState();
@@ -305,72 +269,13 @@ export function TradeDeskPanel({
     return () => window.removeEventListener("henzy-state-updated", onState);
   }, [loadPortfolioState]);
 
-  // Keep selected asset aligned when subMode changes
   useEffect(() => {
-    if (subMode === "perps" && !selectedAsset.isPerp) {
-      setSelectedAsset(PERP_ASSETS[0]);
-      if (section === "research") setSection("ticket");
-    } else if (subMode === "memes" && !selectedAsset.isMeme) {
-      setSelectedAsset(MEME_ASSETS[0]);
-    } else if (subMode === "spot" && (selectedAsset.isPerp || selectedAsset.isMeme)) {
-      setSelectedAsset(SPOT_ASSETS[0]);
-      if (section === "research") setSection("ticket");
+    if (scanMintRequest) {
+      setActiveScanMint(scanMintRequest);
+      setSection("rug");
+      onScanMintConsumed?.();
     }
-  }, [subMode, selectedAsset.isPerp, selectedAsset.isMeme, section]);
-
-  // Fetch Hyperliquid perp telemetry when viewing perps
-  useEffect(() => {
-    if (subMode !== "perps") return;
-    let active = true;
-    const loadPerps = () => {
-      fetchPerpMarkets()
-        .then((res) => {
-          if (active) setPerpMarkets(res.markets);
-        })
-        .catch(() => {});
-    };
-    loadPerps();
-    const timer = window.setInterval(loadPerps, 20_000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [subMode]);
-
-  const activePerpMarket = useMemo(
-    () =>
-      selectedAsset.isPerp
-        ? perpMarkets.find(
-            (m) =>
-              m.coinId === selectedAsset.coinId ||
-              m.symbol === selectedAsset.symbol
-          ) ?? null
-        : null,
-    [perpMarkets, selectedAsset]
-  );
-
-  const markPriceRef = useRef<number>(0);
-  markPriceRef.current = activePerpMarket?.markPrice ?? 0;
-
-  // Sync spot price and latest candle from Hyperliquid mark price if available
-  useEffect(() => {
-    if (activePerpMarket && activePerpMarket.markPrice > 0) {
-      const mp = activePerpMarket.markPrice;
-      setLiveSpotPrice(mp);
-      setChartCandles((prev) => {
-        if (prev.length === 0) return prev;
-        const next = [...prev];
-        const last = next[next.length - 1];
-        next[next.length - 1] = {
-          ...last,
-          close: mp,
-          high: Math.max(last.high, mp),
-          low: Math.min(last.low, mp),
-        };
-        return next;
-      });
-    }
-  }, [activePerpMarket]);
+  }, [scanMintRequest, onScanMintConsumed]);
 
   useEffect(() => {
     setMandateResult(null);
@@ -391,18 +296,14 @@ export function TradeDeskPanel({
       try {
         const days = TIMEFRAME_DAYS[timeframe];
         const res = await fetchHistoricalOhlc(selectedAsset.coinId, days, {
-          symbol: selectedAsset.baseAsset || selectedAsset.symbol,
+          symbol: selectedAsset.symbol,
           mint: selectedAsset.mint,
         });
         if (cancelled) return;
 
         setChartCandles(res.candles);
-        setChartSource(
-          selectedAsset.isPerp
-            ? "CoinGecko OHLC + Jupiter Perps Mark"
-            : res.source
-        );
-        if (res.candles.length > 0 && !markPriceRef.current) {
+        setChartSource(res.source);
+        if (res.candles.length > 0) {
           const lastClose = res.candles[res.candles.length - 1].close;
           setLiveSpotPrice((prev) => (prev > 0 ? prev : lastClose));
         }
@@ -414,7 +315,6 @@ export function TradeDeskPanel({
             );
             if (cancelled) return;
             if (report.found) {
-              setMemeReport(report);
               setLiveSpotPrice(report.priceUsd);
               setChartCandles(buildDexFallbackCandles(report));
               setChartSource("DexScreener Solana Pool Curve");
@@ -444,15 +344,7 @@ export function TradeDeskPanel({
     const tickSpot = async () => {
       try {
         let nextPrice = 0;
-        if (selectedAsset.isPerp) {
-          const perpRes = await fetchPerpMarkets();
-          const m = perpRes.markets.find(
-            (x) =>
-              x.coinId === selectedAsset.coinId ||
-              x.symbol === selectedAsset.symbol
-          );
-          if (m && m.markPrice > 0) nextPrice = m.markPrice;
-        } else if (selectedAsset.isMeme && selectedAsset.mint) {
+        if (selectedAsset.isMeme && selectedAsset.mint) {
           const rep = await runMemeResearch(selectedAsset.mint);
           if (rep.found && rep.priceUsd > 0) nextPrice = rep.priceUsd;
         } else {
@@ -485,40 +377,9 @@ export function TradeDeskPanel({
     };
   }, [selectedAsset]);
 
-  const handleLoadResearch = useCallback(async (query: string) => {
-    setMemeLoading(true);
-    setMemeError(null);
-    try {
-      const [report, safety] = await Promise.all([
-        runMemeResearch(query),
-        runPreSwapSafetyCheck(query, Math.max(25, amountUsd)).catch(() => null),
-      ]);
-      setMemeReport(report);
-      if (safety) setSafetyCheck(safety);
-      if (report.found && report.priceUsd > 0) {
-        setLiveSpotPrice(report.priceUsd);
-      }
-    } catch (err) {
-      setMemeError(
-        err instanceof Error ? err.message : "Failed to research Solana pool."
-      );
-    } finally {
-      setMemeLoading(false);
-    }
-  }, [amountUsd]);
-
-  useEffect(() => {
-    if (section === "research" && (selectedAsset.mint || selectedAsset.isMeme)) {
-      void handleLoadResearch(selectedAsset.mint || selectedAsset.symbol);
-    }
-  }, [section, selectedAsset, handleLoadResearch]);
-
   const handleSelectRadarToken = useCallback(
     (item: SolanaRadarItem, runSafety = false) => {
       const isMemeCat = item.category === "meme" || item.isTrending;
-      if (tradingFocus === "all" && subMode === "perps") {
-        setSubMode(isMemeCat ? "memes" : "spot");
-      }
       setSelectedAsset({
         symbol: item.symbol,
         name: item.name,
@@ -529,15 +390,29 @@ export function TradeDeskPanel({
       if (item.priceUsd > 0) {
         setLiveSpotPrice(item.priceUsd);
       }
-      if (runSafety) {
-        setSection("research");
-        void handleLoadResearch(item.mint || item.symbol);
+      if (runSafety && item.mint) {
+        setActiveScanMint(item.mint);
+        setSection("rug");
       } else {
         setSection("ticket");
       }
     },
-    [handleLoadResearch, subMode, tradingFocus]
+    []
   );
+
+  const handleSelectLaunchChart = useCallback((item: SolanaLaunchItem) => {
+    setSelectedAsset({
+      symbol: item.symbol,
+      name: item.name,
+      coinId: normalizeCoinId(item.symbol),
+      mint: item.mint,
+      isMeme: true,
+    });
+    if (item.priceUsd > 0) {
+      setLiveSpotPrice(item.priceUsd);
+    }
+    setSection("ticket");
+  }, []);
 
   const handleSearchToken = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -553,22 +428,16 @@ export function TradeDeskPanel({
     if (presetMatch) {
       setSelectedAsset(presetMatch);
       setSearchInput("");
+      if (q.length > 20) {
+        setActiveScanMint(q);
+        setSection("rug");
+      }
       return;
     }
 
-    if (subMode === "perps") {
-      const perpMatch = PERP_ASSETS.find(
-        (a) =>
-          a.symbol.toLowerCase() === q.toLowerCase() ||
-          a.baseAsset?.toLowerCase() === q.toLowerCase()
-      );
-      if (perpMatch) {
-        setSelectedAsset(perpMatch);
-        setSearchInput("");
-      } else {
-        setOrderError(`No perp contract matching "${q}" on desk.`);
-      }
-      return;
+    if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(q)) {
+      setActiveScanMint(q);
+      setSection("rug");
     }
 
     setSearching(true);
@@ -577,7 +446,6 @@ export function TradeDeskPanel({
       if (subMode === "memes" || q.length > 20) {
         const report = await runMemeResearch(q);
         if (report.found && report.mint) {
-          setMemeReport(report);
           setSelectedAsset({
             symbol: report.symbol,
             name: report.name,
@@ -585,7 +453,6 @@ export function TradeDeskPanel({
             mint: report.mint,
             isMeme: true,
           });
-          setSection("research");
           setSearchInput("");
           return;
         }
@@ -620,12 +487,10 @@ export function TradeDeskPanel({
       }
       if (cg.coins.length > 0) {
         const c = cg.coins[0];
-        const alpacaMatch = ALPACA_CRYPTO_PAIRS.find((p) => p.coinId === c.id);
         setSelectedAsset({
           symbol: c.symbol,
           name: c.name,
           coinId: c.id,
-          alpacaPair: alpacaMatch?.pair,
           isMeme: subMode === "memes",
         });
         setSearchInput("");
@@ -639,17 +504,10 @@ export function TradeDeskPanel({
     }
   };
 
-  const isAlpacaSupported = ALPACA_CRYPTO_PAIRS.some(
-    (p) => p.coinId === selectedAsset.coinId
-  );
   const effectiveVenue =
-    subMode === "perps"
-      ? "perp_sim"
-      : subMode === "memes" || (Boolean(selectedAsset.mint) && !isAlpacaSupported)
-        ? "jupiter_sim"
-        : isAlpacaSupported
-          ? "alpaca_paper"
-          : "coingecko_paper";
+    subMode === "memes" || Boolean(selectedAsset.mint)
+      ? "jupiter_sim"
+      : "coingecko_paper";
 
   const handleCheckAndStage = async () => {
     setChecking(true);
@@ -663,10 +521,7 @@ export function TradeDeskPanel({
         const targetSpec: SolanaTokenSpec = {
           symbol: selectedAsset.symbol,
           name: selectedAsset.name,
-          mint:
-            selectedAsset.mint ||
-            memeReport?.mint ||
-            SOLANA_MEME_AND_CORE_TOKENS[1].mint,
+          mint: selectedAsset.mint || SOLANA_MEME_AND_CORE_TOKENS[1].mint,
           decimals:
             SOLANA_MEME_AND_CORE_TOKENS.find(
               (t) =>
@@ -693,27 +548,13 @@ export function TradeDeskPanel({
           spotOverride = quote.effectivePriceUsd;
           setLiveSpotPrice(quote.effectivePriceUsd);
         }
-      } else if (selectedAsset.mint && selectedAsset.symbol !== "SOL") {
-        const safety = await runPreSwapSafetyCheck(
-          selectedAsset.mint,
-          Math.max(10, amountUsd)
-        ).catch(() => null);
-        if (safety) setSafetyCheck(safety);
       }
 
-      const check = await checkMandate(
-        selectedAsset.coinId,
-        effectiveVenue === "perp_sim" ? "buy" : side,
-        amountUsd,
-        {
-          venue: effectiveVenue,
-          spotPriceOverride: spotOverride,
-          symbolOverride: selectedAsset.symbol,
-          direction: effectiveVenue === "perp_sim" ? perpDirection : undefined,
-          leverage: effectiveVenue === "perp_sim" ? perpLeverage : undefined,
-          perpAction: effectiveVenue === "perp_sim" ? "open" : undefined,
-        }
-      );
+      const check = await checkMandate(selectedAsset.coinId, side, amountUsd, {
+        venue: effectiveVenue,
+        spotPriceOverride: spotOverride,
+        symbolOverride: selectedAsset.symbol,
+      });
       setMandateResult(check);
     } catch (err) {
       setOrderError(
@@ -731,11 +572,7 @@ export function TradeDeskPanel({
     try {
       const res = await placePaperTrade(
         selectedAsset.coinId,
-        effectiveVenue === "perp_sim"
-          ? perpDirection === "long"
-            ? "buy"
-            : "sell"
-          : side,
+        side,
         amountUsd,
         {
           venue: effectiveVenue,
@@ -751,9 +588,6 @@ export function TradeDeskPanel({
             effectiveVenue === "jupiter_sim" && jupQuote
               ? Math.max(0.1, jupQuote.priceImpactPct)
               : undefined,
-          direction: effectiveVenue === "perp_sim" ? perpDirection : undefined,
-          leverage: effectiveVenue === "perp_sim" ? perpLeverage : undefined,
-          perpAction: effectiveVenue === "perp_sim" ? "open" : undefined,
         }
       );
 
@@ -761,9 +595,9 @@ export function TradeDeskPanel({
         setOrderError(res.error || "Order blocked by mandate guard.");
       } else {
         setOrderNotice(
-          effectiveVenue === "perp_sim"
-            ? `Opened ${perpDirection.toUpperCase()} ${perpLeverage}x ${selectedAsset.symbol} ($${amountUsd} margin) @ ${formatPriceUsd(res.trade?.exec_price || liveSpotPrice)}.`
-            : `Filled ${side.toUpperCase()} $${amountUsd} ${selectedAsset.symbol} @ ${formatPriceUsd(res.trade?.exec_price || liveSpotPrice)} via ${effectiveVenue === "jupiter_sim" ? "Jupiter Sim" : effectiveVenue === "alpaca_paper" ? "Alpaca Paper" : "CoinGecko Paper"}.`
+          `Filled ${side.toUpperCase()} $${amountUsd} ${selectedAsset.symbol} @ ${formatPriceUsd(
+            res.trade?.exec_price || liveSpotPrice
+          )} via ${effectiveVenue === "jupiter_sim" ? "Jupiter Sim" : "Solana Paper"}.`
         );
         setMandateResult(null);
       }
@@ -774,76 +608,22 @@ export function TradeDeskPanel({
     }
   };
 
-  const handleClosePerpPosition = async (
-    coinId: string,
-    symbol: string,
-    direction: "long" | "short",
-    equityUsd: number,
-    price: number
-  ) => {
-    const key = `${coinId}_${direction}`;
-    setClosingKey(key);
-    setOrderError(null);
-    setOrderNotice(null);
-    try {
-      const check = await checkMandate(coinId, "sell", Math.max(1, equityUsd), {
-        venue: "perp_sim",
-        direction,
-        perpAction: "close",
-        symbolOverride: symbol,
-        spotPriceOverride: price,
-      });
-      if (!check.pass) {
-        setOrderError(check.violations.map((v) => v.detail).join(" "));
-        return;
-      }
-      const res = await placePaperTrade(coinId, "sell", Math.max(1, equityUsd), {
-        venue: "perp_sim",
-        direction,
-        perpAction: "close",
-        symbolOverride: symbol,
-        spotPriceOverride: price,
-      });
-      if (!res.executed) {
-        setOrderError(res.error || "Failed to close perp position.");
-      } else {
-        setOrderNotice(
-          `Closed ${direction.toUpperCase()} ${symbol} · Realized PnL: ${(res.trade?.realized_pnl_usd ?? 0) >= 0 ? "+" : ""}$${(res.trade?.realized_pnl_usd ?? 0).toFixed(2)}`
-        );
-      }
-    } finally {
-      setClosingKey(null);
-    }
-  };
-
   const currentCash = portfolioSnap?.cash ?? loadPortfolio().cash;
-  const openPos = portfolioSnap?.positions.find((p) =>
-    subMode === "perps"
-      ? p.coin_id === selectedAsset.coinId && p.venue === "perp_sim"
-      : p.coin_id === selectedAsset.coinId && p.venue !== "perp_sim"
+  const openPos = portfolioSnap?.positions.find(
+    (p) => p.coin_id === selectedAsset.coinId
   );
-  const perpNotional = amountUsd * perpLeverage;
   const estUnits =
-    liveSpotPrice > 0 && amountUsd > 0
-      ? (subMode === "perps" ? perpNotional : amountUsd) / liveSpotPrice
-      : 0;
-  const estPerpLiq =
-    liveSpotPrice > 0 && subMode === "perps"
-      ? perpDirection === "long"
-        ? liveSpotPrice * (1 - 0.9 / perpLeverage)
-        : liveSpotPrice * (1 + 0.9 / perpLeverage)
-      : 0;
+    liveSpotPrice > 0 && amountUsd > 0 ? amountUsd / liveSpotPrice : 0;
 
   return (
     <div className="space-y-3.5">
-      {/* Sub-mode switcher ONLY when user trades All Markets */}
+      {/* Sub-mode switcher ONLY when user trades Full Solana DEX */}
       {tradingFocus === "all" && (
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08]">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08]">
           {(
             [
-              { id: "spot", label: "Solana SPL" },
-              { id: "perps", label: "Jupiter Perps" },
-              { id: "memes", label: "Memes & Long-Tail" },
+              { id: "memes", label: "Memes & Launches" },
+              { id: "spot", label: "Solana Core SPL" },
             ] as const
           ).map((m) => (
             <button
@@ -869,13 +649,7 @@ export function TradeDeskPanel({
             type="text"
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
-            placeholder={
-              subMode === "perps"
-                ? "Load Jupiter perp (SOL-PERP, JUP-PERP, WIF-PERP)..."
-                : subMode === "memes"
-                  ? "Load meme ticker or Solana mint..."
-                  : "Load SPL ticker or Solana mint (SOL, JUP, RAY)..."
-            }
+            placeholder="Paste Solana CA mint or ticker (BONK, JUP, WIF)..."
             className="flex-1 min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.1] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#71717A] focus:outline-none focus:border-slate-400 dark:focus:border-white/35"
           />
           <button
@@ -891,6 +665,12 @@ export function TradeDeskPanel({
             <span>Load</span>
           </button>
         </form>
+
+        {memeError && (
+          <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-2.5 text-xs text-red-700 dark:text-red-300">
+            {memeError}
+          </div>
+        )}
 
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
@@ -926,47 +706,6 @@ export function TradeDeskPanel({
         </div>
       </div>
 
-      {/* Hyperliquid Live Perp Telemetry Strip */}
-      {subMode === "perps" && activePerpMarket && (
-        <div className="grid grid-cols-3 gap-2 rounded-xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-2.5 text-[11px] tabular-nums">
-          <div>
-            <span className="text-slate-500 dark:text-[#71717A] block">Mark / 24h</span>
-            <span className="text-slate-900 dark:text-white font-semibold">
-              {formatPriceUsd(activePerpMarket.markPrice)}{" "}
-              <span
-                className={
-                  activePerpMarket.change24hPct >= 0
-                    ? "text-emerald-600 dark:text-emerald-400"
-                    : "text-red-600 dark:text-red-400"
-                }
-              >
-                {activePerpMarket.change24hPct >= 0 ? "+" : ""}
-                {activePerpMarket.change24hPct.toFixed(2)}%
-              </span>
-            </span>
-          </div>
-          <div>
-            <span className="text-slate-500 dark:text-[#71717A] block">8h Funding</span>
-            <span
-              className={`font-semibold ${
-                activePerpMarket.fundingRate8hPct >= 0
-                  ? "text-emerald-600 dark:text-emerald-400"
-                  : "text-red-600 dark:text-red-400"
-              }`}
-            >
-              {activePerpMarket.fundingRate8hPct >= 0 ? "+" : ""}
-              {activePerpMarket.fundingRate8hPct.toFixed(4)}%
-            </span>
-          </div>
-          <div>
-            <span className="text-slate-500 dark:text-[#71717A] block">Open Interest</span>
-            <span className="text-slate-900 dark:text-white font-semibold">
-              {formatCompactUsd(activePerpMarket.openInterestUsd)}
-            </span>
-          </div>
-        </div>
-      )}
-
       {/* Live Interactive Chart */}
       <PriceChart
         coinId={selectedAsset.coinId}
@@ -990,205 +729,135 @@ export function TradeDeskPanel({
         <div className="rounded-xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs tabular-nums">
           <div className="text-slate-500 dark:text-[#8E8E98] min-w-0">
             <span className="text-slate-900 dark:text-white font-medium">
-              {openPos.venue === "perp_sim"
-                ? `${(openPos.direction || "long").toUpperCase()} ${openPos.leverage || 1}x ${openPos.symbol}`
-                : `${openPos.qty.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${openPos.symbol}`}
+              {openPos.qty.toLocaleString(undefined, { maximumFractionDigits: 4 })}{" "}
+              {openPos.symbol}
             </span>{" "}
             · Avg {formatPriceUsd(openPos.avg_entry_price)}
-            {openPos.venue === "perp_sim" && openPos.liquidation_price
-              ? ` · Liq ${formatPriceUsd(openPos.liquidation_price)}`
-              : ""}
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <span
-              className={
-                openPos.unrealized_pnl_pct >= 0
-                  ? "text-emerald-600 dark:text-emerald-400 font-semibold"
-                  : "text-red-600 dark:text-red-400 font-semibold"
-              }
-            >
-              {openPos.unrealized_pnl_pct >= 0 ? "+" : ""}
-              {openPos.unrealized_pnl_pct.toFixed(2)}%
-            </span>
-            {openPos.venue === "perp_sim" && (
-              <button
-                type="button"
-                disabled={
-                  closingKey === `${openPos.coin_id}_${openPos.direction}`
-                }
-                onClick={() =>
-                  handleClosePerpPosition(
-                    openPos.coin_id,
-                    openPos.symbol,
-                    openPos.direction ?? "long",
-                    openPos.amount_usd,
-                    openPos.current_price
-                  )
-                }
-                className="min-h-[26px] px-2 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.1] dark:hover:bg-white/[0.18] text-[11px] font-medium text-slate-900 dark:text-white"
-              >
-                {closingKey === `${openPos.coin_id}_${openPos.direction}`
-                  ? "..."
-                  : "Close"}
-              </button>
-            )}
-          </div>
+          <span
+            className={
+              openPos.unrealized_pnl_pct >= 0
+                ? "text-emerald-600 dark:text-emerald-400 font-semibold"
+                : "text-red-600 dark:text-red-400 font-semibold"
+            }
+          >
+            {openPos.unrealized_pnl_pct >= 0 ? "+" : ""}
+            {openPos.unrealized_pnl_pct.toFixed(2)}%
+          </span>
         </div>
       )}
 
-      {/* Section Switcher: Ticket, Pre-Swap Safety Scan, Solana Radar */}
-      <div
-        className={`grid gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] ${
-          subMode === "memes" || selectedAsset.mint ? "grid-cols-3" : "grid-cols-2"
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => setSection("ticket")}
-          className={`min-h-[36px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-            section === "ticket"
-              ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
-              : "text-slate-500 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
-          }`}
-        >
-          {subMode === "perps"
-            ? "Jupiter Perp Ticket"
-            : effectiveVenue === "jupiter_sim"
-              ? "Jupiter Paper Ticket"
-              : "Paper Spot Ticket"}
-        </button>
-        {(subMode === "memes" || selectedAsset.mint) && (
+      {/* 4-Section Switcher: Rug Scan, New Launches, Paper Swap, Solana Radar */}
+      <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08]">
+        {(
+          [
+            { id: "rug", label: "Rug Scan" },
+            { id: "launches", label: "Launches" },
+            { id: "ticket", label: "Paper Swap" },
+            { id: "radar", label: "Radar" },
+          ] as const
+        ).map((tab) => (
           <button
+            key={tab.id}
             type="button"
-            onClick={() => setSection("research")}
-            className={`min-h-[36px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-              section === "research"
+            onClick={() => setSection(tab.id)}
+            className={`min-h-[34px] px-1.5 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap ${
+              section === tab.id
                 ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
                 : "text-slate-500 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
             }`}
           >
-            Safety &amp; DEX Scan
+            {tab.label}
           </button>
-        )}
-        <button
-          type="button"
-          onClick={() => setSection("radar")}
-          className={`min-h-[36px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-            section === "radar"
-              ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
-              : "text-slate-500 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
-          }`}
-        >
-          Solana Radar
-        </button>
+        ))}
       </div>
 
-      {/* ORDER TICKET */}
+      {/* SECTION 1: AI RUG & RISK ANALYZER */}
+      {section === "rug" && (
+        <RugAnalyzerPanel
+          initialMint={activeScanMint}
+          onConsumeInitialMint={() => setActiveScanMint(null)}
+          onStagePaperSwap={({ symbol, name, coinId, mint, priceUsd, suggestedUsd }) => {
+            setSelectedAsset({ symbol, name, coinId, mint, isMeme: true });
+            if (priceUsd > 0) setLiveSpotPrice(priceUsd);
+            setSide("buy");
+            setAmountUsd(Math.max(5, suggestedUsd));
+            setMandateResult(null);
+            setOrderNotice(null);
+            setOrderError(null);
+            setSection("ticket");
+          }}
+          onLoadChart={({ symbol, name, coinId, mint, priceUsd }) => {
+            setSelectedAsset({ symbol, name, coinId, mint, isMeme: true });
+            if (priceUsd && priceUsd > 0) setLiveSpotPrice(priceUsd);
+          }}
+          onAskHenzy={onTriggerPrompt}
+        />
+      )}
+
+      {/* SECTION 2: NEW LAUNCHES & BOOSTED RUNNERS */}
+      {section === "launches" && (
+        <NewLaunchesFeed
+          onScanMint={(mint) => {
+            setActiveScanMint(mint);
+            setSection("rug");
+          }}
+          onSelectChart={handleSelectLaunchChart}
+        />
+      )}
+
+      {/* SECTION 3: JUPITER PAPER SWAP TICKET */}
       {section === "ticket" && (
         <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-3.5">
-          {/* Venue Label + Side/Direction Toggle */}
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-slate-700 dark:text-[#D4D4D8] px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
-              {subMode === "perps"
-                ? "Jupiter Perps Paper (Live Mark & Funding)"
-                : effectiveVenue === "jupiter_sim"
-                  ? "Jupiter Solana Paper"
-                  : isAlpacaSupported
-                    ? "Alpaca Paper Spot"
-                    : "CoinGecko Solana Paper"}
+              {effectiveVenue === "jupiter_sim"
+                ? "Jupiter Solana Paper"
+                : "Solana Spot Paper"}
             </span>
 
-            {subMode === "perps" ? (
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
-                {(["long", "short"] as const).map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => {
-                      setPerpDirection(d);
-                      setMandateResult(null);
-                    }}
-                    className={`min-h-[30px] px-3 rounded-lg text-[11px] font-semibold uppercase ${
-                      perpDirection === d
-                        ? d === "long"
-                          ? "bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
-                          : "bg-red-500/15 dark:bg-red-500/20 text-red-700 dark:text-red-300"
-                        : "text-slate-500 dark:text-[#71717A]"
-                    }`}
-                  >
-                    {d}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
-                {(["buy", "sell"] as const).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => {
-                      setSide(s);
-                      setMandateResult(null);
-                    }}
-                    className={`min-h-[30px] px-3 rounded-lg text-[11px] font-semibold uppercase ${
-                      side === s
-                        ? s === "buy"
-                          ? "bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
-                          : "bg-red-500/15 dark:bg-red-500/20 text-red-700 dark:text-red-300"
-                        : "text-slate-500 dark:text-[#71717A]"
-                    }`}
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
+              {(["buy", "sell"] as const).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => {
+                    setSide(s);
+                    setMandateResult(null);
+                  }}
+                  className={`min-h-[30px] px-3 rounded-lg text-[11px] font-semibold uppercase ${
+                    side === s
+                      ? s === "buy"
+                        ? "bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                        : "bg-red-500/15 dark:bg-red-500/20 text-red-700 dark:text-red-300"
+                      : "text-slate-500 dark:text-[#71717A]"
+                  }`}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {subMode === "spot" && alpacaStatus && (
-            <div className="text-[11px] text-slate-500 dark:text-[#71717A]">{alpacaStatus.note}</div>
+          {selectedAsset.mint && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveScanMint(selectedAsset.mint!);
+                setSection("rug");
+              }}
+              className="w-full min-h-[34px] px-3 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-black dark:hover:bg-white/[0.05] border border-slate-200 dark:border-white/[0.08] text-[11px] font-medium text-slate-700 dark:text-[#D4D4D8] flex items-center justify-center gap-1.5"
+            >
+              <ShieldAlert className="w-3.5 h-3.5" />
+              <span>Run Full AI Rug Scan on {selectedAsset.symbol}</span>
+            </button>
           )}
 
-          {/* Leverage selector for Perps */}
-          {subMode === "perps" && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-[#8E8E98]">
-                <span>Leverage</span>
-                <span className="text-slate-900 dark:text-white font-semibold tabular-nums">
-                  {perpLeverage}x
-                </span>
-              </div>
-              <div className="grid grid-cols-5 gap-1">
-                {[1, 2, 3, 5, 10].map((lev) => (
-                  <button
-                    key={lev}
-                    type="button"
-                    onClick={() => {
-                      setPerpLeverage(lev);
-                      setMandateResult(null);
-                    }}
-                    className={`min-h-[32px] rounded-lg text-xs font-semibold border transition-colors ${
-                      perpLeverage === lev
-                        ? "bg-slate-900 text-white border-slate-900 dark:bg-[#F4F4F5] dark:text-black dark:border-[#F4F4F5]"
-                        : "bg-slate-50 dark:bg-black text-slate-600 dark:text-[#8E8E98] border-slate-200 dark:border-white/[0.08] hover:text-slate-900 dark:hover:text-white"
-                    }`}
-                  >
-                    {lev}x
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Amount Input + % Cash Presets */}
           <div>
             <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-[#8E8E98] mb-1.5 tabular-nums">
-              <span>
-                {subMode === "perps" ? "Margin Collateral (USD)" : "Size (USD)"} ·
-                Cash ${currentCash.toFixed(0)}
-              </span>
+              <span>Size (USD) · Cash ${currentCash.toFixed(0)}</span>
               <div className="flex items-center gap-2">
-                {subMode !== "perps" && side === "sell" && openPos && openPos.amount_usd > 0 && (
+                {side === "sell" && openPos && openPos.amount_usd > 0 && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1201,7 +870,7 @@ export function TradeDeskPanel({
                     Max
                   </button>
                 )}
-                {[10, 25, 50].map((pct) => (
+                {[5, 10, 25].map((pct) => (
                   <button
                     key={pct}
                     type="button"
@@ -1233,47 +902,30 @@ export function TradeDeskPanel({
             />
           </div>
 
-          {/* Order Math Preview */}
           <div className="rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.06] p-3 space-y-1.5 text-xs tabular-nums">
-            {subMode === "perps" ? (
-              <>
-                <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-[#71717A]">Notional Exposure</span>
-                  <span className="text-slate-900 dark:text-white font-medium">
-                    ${perpNotional.toLocaleString()} ({perpLeverage}x)
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-[#71717A]">Est. Size / Liq Price</span>
-                  <span className="text-slate-700 dark:text-[#D4D4D8]">
-                    {estUnits > 0 ? estUnits.toFixed(4) : "—"} · Liq{" "}
-                    {estPerpLiq > 0 ? formatPriceUsd(estPerpLiq) : "—"}
-                  </span>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-[#71717A]">Est. Quantity</span>
-                  <span className="text-slate-900 dark:text-white font-medium">
-                    {subMode === "memes" && jupQuote
-                      ? `${jupQuote.outAmountUi.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${selectedAsset.symbol}`
-                      : estUnits > 0
-                        ? `${estUnits.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${selectedAsset.symbol}`
-                        : "—"}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-[#71717A]">Fee + Est. Slippage</span>
-                  <span className="text-slate-700 dark:text-[#D4D4D8]">
-                    0.1% +{" "}
-                    {subMode === "memes" && jupQuote
-                      ? `${jupQuote.priceImpactPct}% Jupiter`
-                      : "0.1% Spot"}
-                  </span>
-                </div>
-              </>
-            )}
+            <div className="flex justify-between">
+              <span className="text-slate-500 dark:text-[#71717A]">
+                Est. Quantity
+              </span>
+              <span className="text-slate-900 dark:text-white font-medium">
+                {effectiveVenue === "jupiter_sim" && jupQuote
+                  ? `${jupQuote.outAmountUi.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${selectedAsset.symbol}`
+                  : estUnits > 0
+                    ? `${estUnits.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${selectedAsset.symbol}`
+                    : "—"}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500 dark:text-[#71717A]">
+                Fee + Est. Slippage
+              </span>
+              <span className="text-slate-700 dark:text-[#D4D4D8]">
+                0.1% +{" "}
+                {jupQuote
+                  ? `${jupQuote.priceImpactPct}% Jupiter`
+                  : "0.1% Spot"}
+              </span>
+            </div>
           </div>
 
           <button
@@ -1300,17 +952,15 @@ export function TradeDeskPanel({
                     : "bg-red-500/10 border-red-500/30 text-red-900 dark:text-red-200"
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="font-semibold flex items-center gap-1.5">
-                  {safetyCheck.verdict === "SAFE" ? (
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  ) : safetyCheck.verdict === "CAUTION" ? (
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300 shrink-0" />
-                  ) : (
-                    <XCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
-                  )}
-                  <span>Pre-Swap Safety · {safetyCheck.verdictLabel}</span>
-                </div>
+              <div className="font-semibold flex items-center gap-1.5">
+                {safetyCheck.verdict === "SAFE" ? (
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                ) : safetyCheck.verdict === "CAUTION" ? (
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300 shrink-0" />
+                ) : (
+                  <XCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                )}
+                <span>Pre-Swap Safety · {safetyCheck.verdictLabel}</span>
               </div>
               <div className="grid grid-cols-2 gap-1.5 text-[11px]">
                 {safetyCheck.checks.map((chk) => (
@@ -1319,7 +969,9 @@ export function TradeDeskPanel({
                     className="rounded-lg bg-white/80 dark:bg-black/50 border border-slate-200/80 dark:border-white/[0.06] px-2 py-1.5"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-slate-500 dark:text-[#A1A1AA]">{chk.label}</span>
+                      <span className="text-slate-500 dark:text-[#A1A1AA]">
+                        {chk.label}
+                      </span>
                       <span
                         className={
                           chk.status === "pass"
@@ -1374,11 +1026,9 @@ export function TradeDeskPanel({
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   )}
                   <span>
-                    {subMode === "perps"
-                      ? `Confirm Paper ${perpLeverage}x ${perpDirection.toUpperCase()} (${selectedAsset.symbol})`
-                      : effectiveVenue === "jupiter_sim"
-                        ? `Confirm Paper Swap (${selectedAsset.symbol})`
-                        : `Confirm Paper ${side.toUpperCase()} (${selectedAsset.symbol})`}
+                    {effectiveVenue === "jupiter_sim"
+                      ? `Confirm Paper Swap (${selectedAsset.symbol})`
+                      : `Confirm Paper ${side.toUpperCase()} (${selectedAsset.symbol})`}
                   </span>
                 </button>
               ) : (
@@ -1412,158 +1062,12 @@ export function TradeDeskPanel({
         </div>
       )}
 
-      {/* SOLANA TRENDING & POOL FLOW RADAR */}
+      {/* SECTION 4: SOLANA TRENDING RADAR */}
       {section === "radar" && (
         <SolanaRadar
           onSelectToken={(item) => handleSelectRadarToken(item, false)}
           onSafetyCheckToken={(item) => handleSelectRadarToken(item, true)}
         />
-      )}
-
-      {/* DEX & PRE-SWAP SAFETY SCAN */}
-      {section === "research" && (
-        <div className="space-y-3">
-          {memeLoading ? (
-            <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-6 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-[#8E8E98]">
-              <Loader2 className="w-4 h-4 animate-spin text-slate-900 dark:text-white" />
-              <span>Scanning DexScreener &amp; Jupiter liquidity...</span>
-            </div>
-          ) : memeError ? (
-            <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-700 dark:text-red-300">
-              {memeError}
-            </div>
-          ) : (
-            memeReport && (
-              <div className="rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] p-4 space-y-3.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                      {memeReport.symbol}{" "}
-                      <span className="text-slate-500 dark:text-[#71717A] font-normal">
-                        · {memeReport.dexId}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-[#71717A]">
-                      Pool age:{" "}
-                      {memeReport.pairAgeHours !== null
-                        ? `${Math.round(memeReport.pairAgeHours)}h`
-                        : "Unknown"}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleLoadResearch(
-                        selectedAsset.mint || selectedAsset.symbol
-                      )
-                    }
-                    className="min-h-[32px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-[11px] text-slate-900 dark:text-white"
-                  >
-                    Refresh
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
-                  <div className="rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.06] p-2.5">
-                    <span className="text-[10px] text-slate-500 dark:text-[#71717A] block">
-                      Liquidity
-                    </span>
-                    <span className="font-semibold text-slate-900 dark:text-white">
-                      {formatCompactUsd(memeReport.liquidityUsd)}
-                    </span>
-                  </div>
-                  <div className="rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.06] p-2.5">
-                    <span className="text-[10px] text-slate-500 dark:text-[#71717A] block">
-                      24h Volume
-                    </span>
-                    <span className="font-semibold text-slate-900 dark:text-white">
-                      {formatCompactUsd(memeReport.volume24hUsd)}
-                    </span>
-                  </div>
-                  <div className="rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.06] p-2.5">
-                    <span className="text-[10px] text-slate-500 dark:text-[#71717A] block">
-                      FDV
-                    </span>
-                    <span className="font-semibold text-slate-900 dark:text-white">
-                      {formatCompactUsd(memeReport.fdvUsd)}
-                    </span>
-                  </div>
-                  <div className="rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.06] p-2.5">
-                    <span className="text-[10px] text-slate-500 dark:text-[#71717A] block">
-                      Jupiter $500 / $2.5K
-                    </span>
-                    <span className="font-semibold text-slate-900 dark:text-white">
-                      {memeReport.jupiterImpact500Pct ?? "—"}% /{" "}
-                      {memeReport.jupiterImpact2500Pct ?? "—"}%
-                    </span>
-                  </div>
-                </div>
-
-                <div className="space-y-1 text-xs">
-                  <div className="flex justify-between text-[11px] text-slate-500 dark:text-[#8E8E98] tabular-nums">
-                    <span>1h Buy vs Sell Flow</span>
-                    <span>
-                      {memeReport.txns1h.buys}B / {memeReport.txns1h.sells}S (
-                      {Math.round(memeReport.buyPressureRatio1h * 100)}%)
-                    </span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-red-500/25 dark:bg-red-500/35 overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-500 dark:bg-emerald-400"
-                      style={{
-                        width: `${Math.round(memeReport.buyPressureRatio1h * 100)}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <div
-                  className={`rounded-xl p-3 border text-xs space-y-1.5 ${
-                    memeReport.verdict === "CONSIDER_STARTER"
-                      ? "bg-emerald-500/10 border-emerald-500/30"
-                      : memeReport.verdict === "WAIT_FOR_PULLBACK"
-                        ? "bg-amber-500/10 border-amber-500/30"
-                        : "bg-red-500/10 border-red-500/30"
-                  }`}
-                >
-                  <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
-                    {memeReport.verdict === "CONSIDER_STARTER" ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    ) : (
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300" />
-                    )}
-                    <span>{memeReport.verdictLabel}</span>
-                  </div>
-                  <p className="text-slate-700 dark:text-[#E4E4E7] leading-relaxed">
-                    <strong className="text-slate-900 dark:text-white">When to buy: </strong>
-                    {memeReport.whenToBuy}
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSection("ticket")}
-                    className="min-h-[40px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold whitespace-nowrap"
-                  >
-                    Stage on Ticket
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onTriggerPrompt(
-                        `Analyze ${memeReport.symbol} (${memeReport.mint}) and check my mandate for a small starter vs waiting.`
-                      )
-                    }
-                    className="min-h-[40px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] border border-slate-200 dark:border-white/[0.1] text-xs font-medium text-slate-900 dark:text-white whitespace-nowrap"
-                  >
-                    Ask Coach
-                  </button>
-                </div>
-              </div>
-            )
-          )}
-        </div>
       )}
     </div>
   );

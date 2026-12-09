@@ -24,10 +24,9 @@ const ONBOARDING_FOCUS_CHOICES: Array<{
   id: TradingMarketFocus;
   label: string;
 }> = [
-  { id: "meme", label: "Solana Memes & Long-Tail" },
-  { id: "perpetual", label: "Jupiter Perps" },
+  { id: "meme", label: "Solana Memes & Launches" },
   { id: "spot", label: "Solana Core Spot" },
-  { id: "all", label: "Full Solana Desk" },
+  { id: "all", label: "Full Solana DEX" },
 ];
 
 const ONBOARDING_FORMAT_CHOICES: Array<{
@@ -50,7 +49,7 @@ interface OnboardingChatProps {
 const INITIAL_HENZY_GREETING: ChatMessage = {
   id: "onboard_welcome",
   role: "henzy",
-  text: "I'm Henzy, your Solana-native trading coach. Before we link your Solana wallet and open the paper desk, tell me three things:\n\n1. Do you focus on Solana Memes & Long-Tail tokens, Jupiter Perps (SOL-PERP, JUP-PERP, WIF-PERP), Solana Core Spot, or the Full Solana Desk?\n2. What content do you create (X posts, threads, short scripts, YouTube scripts, newsletter) and what angles do you cover?\n3. What risk rules matter most to you?\n\nYou can click your focus above or just reply naturally.",
+  text: "I'm Henzy, your Solana DEX anti-rug and risk-sizing coach. Before we link your Solana wallet and open the desk, tell me three things:\n\n1. Do you focus on Solana Memes & New Launches, Solana Core Spot, or the Full Solana DEX?\n2. What content do you create (X posts, threads, short scripts, YouTube scripts, newsletter) and what angles do you cover?\n3. What risk rules matter most to you?\n\nYou can click your focus above or just reply naturally.",
   timestamp: new Date().toISOString(),
 };
 

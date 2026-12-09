@@ -1,10 +1,6 @@
-export type TradeVenue =
-  | "coingecko_paper"
-  | "alpaca_paper"
-  | "jupiter_sim"
-  | "perp_sim";
+export type TradeVenue = "coingecko_paper" | "jupiter_sim";
 
-export type TradingMarketFocus = "meme" | "perpetual" | "spot" | "all";
+export type TradingMarketFocus = "meme" | "spot" | "all";
 
 export type ContentFormatPreference =
   | "tweet"
@@ -110,19 +106,154 @@ export interface CoinMarketItem {
   change_24h: number;
 }
 
-export interface PerpMarketItem {
+export interface SolanaHolderEntry {
+  tokenAccount: string;
+  owner: string | null;
+  uiAmount: number;
+  pctOfSupply: number;
+  isLikelyPoolOrProgram: boolean;
+}
+
+export interface RecentLargeTransfer {
+  signature: string;
+  blockTime: string | null;
+  type: "large_sell_or_outflow" | "transfer";
+  amountUi: number;
+  pctOfSupply: number;
+}
+
+export interface SolanaOnChainReport {
+  exists: boolean;
+  program: "spl-token" | "token-2022" | "unknown";
+  supplyRaw: string;
+  supplyUi: number;
+  decimals: number;
+  mintAuthority: string | null;
+  mintAuthorityRevoked: boolean;
+  freezeAuthority: string | null;
+  freezeAuthorityRevoked: boolean;
+  deployer: string | null;
+  deployerSource: string;
+  topHolders: SolanaHolderEntry[];
+  top1Pct: number;
+  top5Pct: number;
+  top10Pct: number;
+  top20Pct: number;
+  nonPoolTop10Pct: number;
+  recentLargeSells: RecentLargeTransfer[];
+  lpStatus: {
+    status:
+      | "verified_deep_pool"
+      | "burn_or_lock_unverified"
+      | "no_pool_detected"
+      | "thin_unlocked_risk";
+    summary: string;
+  };
+  rpcSource: string;
+  limitations: string[];
+}
+
+export interface SolanaMarketContextReport {
+  coingeckoIndexed: boolean;
+  coingeckoId: string | null;
   symbol: string;
-  coinId: string;
-  markPrice: number;
-  fundingRate1h: number;
-  fundingRate8hPct: number;
-  openInterestCoins: number;
-  openInterestUsd: number;
-  dayVolumeUsd: number;
-  prevDayPrice: number;
-  change24hPct: number;
-  maxLeverage: number;
-  source: string;
+  name: string;
+  priceUsd: number;
+  volume24hUsd: number;
+  liquidityUsd: number;
+  marketCapUsd: number;
+  fdvUsd: number;
+  priceChange1hPct: number | null;
+  priceChange24hPct: number | null;
+  priceChange7dPct: number | null;
+  firstListedAt: string | null;
+  pairAddress: string | null;
+  dexId: string | null;
+  pairAgeHours: number | null;
+  poolCount: number;
+  txns1h: { buys: number; sells: number };
+  txns24h: { buys: number; sells: number };
+  jupiterImpact500Pct: number | null;
+  coingeckoNote: string;
+}
+
+export interface RugAiVerdict {
+  riskScore: number;
+  riskLevel: "Low" | "Medium" | "High" | "Extreme";
+  summary: string;
+  explanation: string;
+  redFlags: string[];
+  positiveSignals: string[];
+  recommendation: string;
+  dataQualityNotes: string[];
+}
+
+export interface MandateRugSizing {
+  recommendedUsd: number;
+  maxMandateUsd: number;
+  scaleFactorPct: number;
+  portfolioPct: number;
+  stance: "STANDARD_SIZE" | "REDUCED_SIZE" | "MICRO_STARTER" | "DO_NOT_ENTER";
+  whitelistBlocked: boolean;
+  rationale: string;
+}
+
+export interface SolanaRugAnalysis {
+  mint: string;
+  verdict: RugAiVerdict;
+  onChain: SolanaOnChainReport;
+  market: SolanaMarketContextReport;
+  sizing: MandateRugSizing;
+  analyzedAt: string;
+  cached?: boolean;
+  sources: {
+    coingecko: string;
+    solanaRpc: string;
+    aiModel: string;
+  };
+}
+
+export interface SolanaLaunchItem {
+  mint: string;
+  symbol: string;
+  name: string;
+  dexId: string;
+  pairAddress: string;
+  priceUsd: number;
+  liquidityUsd: number;
+  fdvUsd: number;
+  marketCapUsd?: number;
+  volume24hUsd: number;
+  volume1hUsd: number;
+  priceChange5m?: number;
+  priceChange1h: number;
+  priceChange6h?: number;
+  priceChange24h: number;
+  txns5m?: { buys: number; sells: number };
+  txns1h: { buys: number; sells: number };
+  txns24h?: { buys: number; sells: number };
+  pairAgeHours: number | null;
+  pairCreatedAt: number | null;
+  boostsCount: number;
+  isNewLaunch: boolean;
+  isBoosted: boolean;
+  iconUrl?: string;
+  dexUrl?: string;
+}
+
+export interface GeminiHealthDiagnostic {
+  ok: boolean;
+  runtime?: string;
+  hasGeminiKey: boolean;
+  modelPrimary?: string;
+  modelFallback?: string;
+  probe?: {
+    ok: boolean;
+    model?: string;
+    latencyMs?: number;
+    status?: number;
+    error?: string;
+  };
 }
 
 export interface WalletTokenBalance {
@@ -289,8 +420,7 @@ export interface ProactiveOpportunityMeta {
   suggestedUsd: number;
   headline: string;
   signalType: "pullback" | "momentum" | "position_review" | "watchlist";
-  marketKind?: "meme" | "perpetual" | "spot";
-  leverage?: number;
+  marketKind?: "meme" | "spot";
 }
 
 export interface ChatMessage {

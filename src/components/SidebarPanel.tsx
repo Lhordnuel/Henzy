@@ -35,7 +35,6 @@ import { applyPresetWhitelistIfUntouched } from "./WalletAuthGate";
 
 const DESK_FOCUS_OPTIONS: Array<{ id: TradingMarketFocus; label: string }> = [
   { id: "meme", label: "Memes" },
-  { id: "perpetual", label: "Jup Perps" },
   { id: "spot", label: "SOL Spot" },
   { id: "all", label: "Full SOL" },
 ];
@@ -47,6 +46,7 @@ interface SidebarPanelProps {
   onPortfolioRefresh: () => Promise<void>;
   refreshingPortfolio: boolean;
   onAuditWallet?: (ctx: WalletContextData) => void;
+  onScanTokenMint?: (mint: string) => void;
   onOpenAuthGate?: () => void;
   onClose?: () => void;
 }
@@ -58,6 +58,7 @@ export function SidebarPanel({
   onPortfolioRefresh,
   refreshingPortfolio,
   onAuditWallet,
+  onScanTokenMint,
   onOpenAuthGate,
   onClose,
 }: SidebarPanelProps) {
@@ -261,15 +262,13 @@ export function SidebarPanel({
             </span>
             <span className="text-[11px] text-slate-900 dark:text-white font-semibold uppercase tracking-wide">
               {tradingFocus === "meme"
-                ? "Memes & Long-Tail"
-                : tradingFocus === "perpetual"
-                  ? "Jupiter Perps"
-                  : tradingFocus === "spot"
-                    ? "Solana Core Spot"
-                    : "Full Solana"}
+                ? "Memes & Launches"
+                : tradingFocus === "spot"
+                  ? "Solana Core Spot"
+                  : "Full Solana DEX"}
             </span>
           </div>
-          <div className="grid grid-cols-4 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
+          <div className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
             {DESK_FOCUS_OPTIONS.map((opt) => {
               const active = tradingFocus === opt.id;
               return (
@@ -367,7 +366,7 @@ export function SidebarPanel({
               <div className="space-y-2 pt-1">
                 {portfolio.positions.map((pos) => (
                   <div
-                    key={`${pos.coin_id}_${pos.venue || "spot"}_${pos.direction || "long"}`}
+                    key={`${pos.coin_id}_${pos.venue || "spot"}`}
                     className="flex items-center justify-between text-xs py-1.5 border-t border-slate-100 dark:border-white/[0.05]"
                   >
                     <div>
@@ -375,23 +374,9 @@ export function SidebarPanel({
                         <span className="font-semibold text-slate-900 dark:text-white">
                           {pos.symbol}
                         </span>
-                        {pos.venue === "perp_sim" && (
-                          <span
-                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
-                              pos.direction === "short"
-                                ? "bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300"
-                                : "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
-                            }`}
-                          >
-                            {(pos.direction || "long").toUpperCase()} {pos.leverage || 1}x
-                          </span>
-                        )}
                       </div>
                       <div className="text-slate-500 dark:text-[#8E8E98] text-[11px] font-medium tabular-nums">
                         {pos.qty.toFixed(4)}
-                        {pos.venue === "perp_sim" && pos.liquidation_price
-                          ? ` · Liq $${pos.liquidation_price.toFixed(2)}`
-                          : ""}
                       </div>
                     </div>
                     <div className="text-right font-medium tabular-nums">
@@ -421,17 +406,11 @@ export function SidebarPanel({
               <div className="pt-2.5 border-t border-slate-100 dark:border-white/[0.06] flex items-center justify-between text-[11px] text-slate-500 dark:text-[#71717A]">
                 <span>Latest execution</span>
                 <span className="text-slate-700 dark:text-[#D4D4D8] tabular-nums">
-                  {portfolio.trades[0].venue === "perp_sim"
-                    ? `${(portfolio.trades[0].direction || "long").toUpperCase()} ${portfolio.trades[0].leverage || 1}x`
-                    : portfolio.trades[0].side.toUpperCase()}{" "}
+                  {portfolio.trades[0].side.toUpperCase()}{" "}
                   {portfolio.trades[0].symbol} ·{" "}
                   {portfolio.trades[0].venue === "jupiter_sim"
                     ? "Jupiter Sim"
-                    : portfolio.trades[0].venue === "perp_sim"
-                      ? "Jupiter Perps Sim"
-                      : portfolio.trades[0].venue === "alpaca_paper"
-                        ? "Alpaca Paper"
-                        : "Paper Desk"}
+                    : "Solana Paper"}
                 </span>
               </div>
             )}
@@ -556,29 +535,41 @@ export function SidebarPanel({
                           })}
                         </div>
                       </div>
-                      <div className="text-right tabular-nums shrink-0">
-                        <div className="text-slate-800 dark:text-[#E4E4E7] font-medium">
-                          {t.usdValue && t.usdValue > 0
-                            ? `$${t.usdValue.toFixed(2)}`
-                            : "Unpriced"}
-                        </div>
-                        <div
-                          className={`text-[10px] ${
-                            t.riskLevel === "high_risk"
-                              ? "text-red-600 dark:text-red-400"
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right tabular-nums">
+                          <div className="text-slate-800 dark:text-[#E4E4E7] font-medium">
+                            {t.usdValue && t.usdValue > 0
+                              ? `$${t.usdValue.toFixed(2)}`
+                              : "Unpriced"}
+                          </div>
+                          <div
+                            className={`text-[10px] ${
+                              t.riskLevel === "high_risk"
+                                ? "text-red-600 dark:text-red-400"
+                                : t.riskLevel === "caution"
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-emerald-600 dark:text-emerald-400"
+                            }`}
+                          >
+                            {t.riskLevel === "high_risk"
+                              ? "High Risk"
                               : t.riskLevel === "caution"
-                                ? "text-amber-600 dark:text-amber-400"
-                                : "text-emerald-600 dark:text-emerald-400"
-                          }`}
-                        >
-                          {t.riskLevel === "high_risk"
-                            ? "High Risk"
-                            : t.riskLevel === "caution"
-                              ? `${t.portfolioPct ?? 0}% · Caution`
-                              : t.portfolioPct
-                                ? `${t.portfolioPct}% · Verified`
-                                : "Verified"}
+                                ? `${t.portfolioPct ?? 0}% · Caution`
+                                : t.portfolioPct
+                                  ? `${t.portfolioPct}% · Verified`
+                                  : "Verified"}
+                          </div>
                         </div>
+                        {onScanTokenMint && (
+                          <button
+                            type="button"
+                            onClick={() => onScanTokenMint(t.mint)}
+                            title={`Run deep AI rug scan on ${t.symbol}`}
+                            className="min-h-[26px] px-2 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[10px] font-semibold text-slate-900 dark:text-white whitespace-nowrap"
+                          >
+                            Scan
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}

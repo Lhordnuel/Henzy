@@ -109,10 +109,13 @@ export function loadOnboarding(): OnboardingProfile {
     KEYS.ONBOARDING,
     DEFAULT_ONBOARDING
   );
+  const rawFocus = String(saved.tradingFocus ?? "all");
+  const normalizedFocus: OnboardingProfile["tradingFocus"] =
+    rawFocus === "meme" || rawFocus === "spot" ? rawFocus : "all";
   return {
     ...DEFAULT_ONBOARDING,
     ...saved,
-    tradingFocus: saved.tradingFocus ?? "all",
+    tradingFocus: normalizedFocus,
     contentFormats: Array.isArray(saved.contentFormats)
       ? saved.contentFormats
       : [],

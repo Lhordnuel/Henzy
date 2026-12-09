@@ -5,6 +5,7 @@ import {
   Radar,
   RotateCcw,
   Wallet,
+  X,
 } from "lucide-react";
 import { motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
@@ -28,6 +29,7 @@ interface ChatPanelProps {
   tradingFocus?: TradingMarketFocus;
   walletConnected?: boolean;
   onOpenWalletModal?: () => void;
+  onClose?: () => void;
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -35,13 +37,12 @@ const TOOL_LABELS: Record<string, string> = {
   get_historical_prices: "Price history",
   get_trending_coins: "Trending",
   get_global_market: "Market overview",
+  analyze_solana_token_rug_risk: "AI Rug Audit",
+  get_solana_new_launches: "New launches",
   audit_solana_token_safety: "Safety check",
   get_solana_trending_radar: "Solana radar",
   research_meme_coin: "Meme research",
   simulate_jupiter_swap: "Jupiter quote",
-  place_alpaca_paper_order: "Spot paper",
-  get_perp_markets: "Perps telemetry",
-  place_perp_paper_order: "Perp paper",
   get_solana_wallet_context: "Wallet audit",
   get_paper_portfolio: "Paper book",
   check_mandate: "Mandate check",
@@ -61,24 +62,19 @@ function formatToolLabel(name: string): string {
 
 const FOCUS_STARTERS: Record<TradingMarketFocus, string[]> = {
   meme: [
-    "Scan trending Solana tokens — what's actually liquid vs a trap?",
-    "Safety check BONK and get me a $250 Jupiter quote",
-    "What should a meme trader's hard risk rules look like?",
-  ],
-  perpetual: [
-    "Check SOL-PERP and JUP-PERP funding — anything worth sizing?",
-    "Roast my leverage habits or walk me through a disciplined 3x setup",
-    "Give me a quick Morning Brief",
+    "Scan BONK (DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263) for rug risks & mandate size",
+    "Show newest Solana DEX launches & boosted runners with clean liquidity",
+    "What rug red flags should automatically force a $0 skip?",
   ],
   spot: [
-    "What's moving in the Solana ecosystem today?",
-    "Safety check JUP and price out a clean starter entry",
+    "Audit JUP (JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN) and check starter size",
+    "What's moving across verified Solana ecosystem pools today?",
     "Give me a quick Morning Brief",
   ],
   all: [
-    "What's actually moving on Solana today without the noise?",
-    "Safety check BONK or check SOL-PERP funding",
-    "Let's talk strategy — or audit my wallet if I drop an address",
+    "Paste a Solana CA to audit — or show newest DEX launches",
+    "Run a deep rug scan on BONK (DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263)",
+    "Audit my linked Solana wallet against my risk mandate",
   ],
 };
 
@@ -170,6 +166,7 @@ export function ChatPanel({
   tradingFocus = "all",
   walletConnected = false,
   onOpenWalletModal,
+  onClose,
 }: ChatPanelProps) {
   const starters = FOCUS_STARTERS[tradingFocus] ?? FOCUS_STARTERS.all;
   const [input, setInput] = useState("");
@@ -256,6 +253,16 @@ export function ChatPanel({
                 <span>New chat</span>
               </button>
             )}
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Collapse Coach Chat"
+                className="min-h-[32px] min-w-[32px] rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-[#8E8E98] dark:hover:text-white dark:hover:bg-white/[0.06] flex items-center justify-center transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -334,11 +341,9 @@ export function ChatPanel({
                         <CandlestickChart className="w-3.5 h-3.5" />
                         <span>
                           Open Chart &amp; Stage{" "}
-                          {msg.proactive.marketKind === "perpetual"
-                            ? `${msg.proactive.leverage || 3}x ${msg.proactive.side === "sell" ? "SHORT" : "LONG"} ${msg.proactive.symbol}`
-                            : msg.proactive.suggestedUsd > 0
-                              ? `$${msg.proactive.suggestedUsd} ${msg.proactive.symbol}`
-                              : msg.proactive.symbol}
+                          {msg.proactive.suggestedUsd > 0
+                            ? `$${msg.proactive.suggestedUsd} ${msg.proactive.symbol}`
+                            : msg.proactive.symbol}
                         </span>
                       </button>
                     </div>

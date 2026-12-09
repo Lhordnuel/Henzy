@@ -1,6 +1,6 @@
 {
   "name": "Henzy",
-  "description": "Crypto trading coach with a spine and content engine. Paper trading only.",
+  "description": "Solana DEX anti-rug analyzer, new-launch scanner, wallet auditor, and risk-scaled paper swap desk.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

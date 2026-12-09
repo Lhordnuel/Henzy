@@ -78,6 +78,9 @@ interface StudioPanelProps {
   onTriggerPrompt: (prompt: string) => void;
   onOpenFullChart?: () => void;
   onClose?: () => void;
+  scanMintRequest?: string | null;
+  onScanMintConsumed?: () => void;
+  hideTradeDeskTab?: boolean;
 }
 
 export function StudioPanel({
@@ -93,6 +96,9 @@ export function StudioPanel({
   onTriggerPrompt,
   onOpenFullChart,
   onClose,
+  scanMintRequest,
+  onScanMintConsumed,
+  hideTradeDeskTab = false,
 }: StudioPanelProps) {
   const [postsInput, setPostsInput] = useState(pastPostsRaw);
   const [analyzingVoice, setAnalyzingVoice] = useState(false);
@@ -278,11 +284,9 @@ export function StudioPanel({
       const topicToUse =
         draftTopic.trim() ||
         contentAngles[0] ||
-        (ob.tradingFocus === "perpetual"
-          ? "Why patience and funding discipline beat over-leveraging"
-          : ob.tradingFocus === "meme"
-            ? "Filtering Solana meme liquidity traps vs clean entries"
-            : "Sticking to risk limits in choppy crypto markets");
+        (ob.tradingFocus === "meme"
+          ? "Spotting Solana meme rug traps vs clean liquidity entries"
+          : "Sticking to mandate sizing rules on Solana DEX");
 
       const res = await fetch("/api/gemini/draft-post", {
         method: "POST",
@@ -332,17 +336,26 @@ export function StudioPanel({
     }
   };
 
-  const tabs: Array<{ id: StudioTab; label: string }> = [
-    { id: "trade_desk", label: "Desk" },
-    { id: "briefs", label: "Briefs" },
-    { id: "content", label: "Studio" },
-  ];
+  const tabs: Array<{ id: StudioTab; label: string }> = hideTradeDeskTab
+    ? [
+        { id: "briefs", label: "Morning Brief & After Report" },
+        { id: "content", label: "Voice & Draft Studio" },
+      ]
+    : [
+        { id: "trade_desk", label: "Desk" },
+        { id: "briefs", label: "Briefs" },
+        { id: "content", label: "Studio" },
+      ];
 
   return (
     <aside className="flex flex-col h-full bg-slate-50 dark:bg-black lg:border-l lg:border-slate-200 dark:lg:border-white/[0.08] overflow-hidden">
-      {/* Clean 3-Tab Switcher + Drawer Close */}
+      {/* Clean Tab Switcher + Optional Close */}
       <div className="px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.07] bg-white dark:bg-black flex items-center gap-2">
-        <div className="flex-1 grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08]">
+        <div
+          className={`flex-1 grid gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] ${
+            hideTradeDeskTab ? "grid-cols-2" : "grid-cols-3"
+          }`}
+        >
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -400,6 +413,8 @@ export function StudioPanel({
               <TradeDeskPanel
                 onTriggerPrompt={onTriggerPrompt}
                 onOpenFullChart={onOpenFullChart}
+                scanMintRequest={scanMintRequest}
+                onScanMintConsumed={onScanMintConsumed}
               />
             )}
 

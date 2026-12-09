@@ -38,10 +38,9 @@ const FOCUS_OPTIONS: Array<{
   label: string;
   desc: string;
 }> = [
-  { id: "meme", label: "Solana Memes", desc: "SPL Long-Tail + Jupiter" },
-  { id: "perpetual", label: "Jupiter Perps", desc: "SOL/JUP/WIF up to 10x" },
+  { id: "meme", label: "Solana Memes", desc: "New Launches & Rug Scanner" },
   { id: "spot", label: "Solana Spot", desc: "SOL, JUP, RAY, PYTH, JTO" },
-  { id: "all", label: "Full Solana", desc: "SPL, Memes & Jupiter Perps" },
+  { id: "all", label: "Full Solana", desc: "Launches, Memes & Core SPL" },
 ];
 
 const FORMAT_OPTIONS: Array<{ id: ContentFormatPreference; label: string }> = [
@@ -70,11 +69,9 @@ export function applyPresetWhitelistIfUntouched(focus: TradingMarketFocus) {
   const nextList =
     focus === "meme"
       ? ["bonk", "dogwifcoin", "popcat", "pudgy-penguins", "fartcoin", "jupiter-exchange-solana", "solana", "usd-coin"]
-      : focus === "perpetual"
-        ? ["solana", "jupiter-exchange-solana", "dogwifcoin", "bonk", "pyth-network", "usd-coin"]
-        : focus === "spot"
-          ? ["solana", "jupiter-exchange-solana", "raydium", "jito-governance-token", "pyth-network", "usd-coin"]
-          : ["solana", "jupiter-exchange-solana", "usd-coin", "bonk", "dogwifcoin", "popcat", "raydium", "jito-governance-token"];
+      : focus === "spot"
+        ? ["solana", "jupiter-exchange-solana", "raydium", "jito-governance-token", "pyth-network", "usd-coin"]
+        : ["solana", "jupiter-exchange-solana", "usd-coin", "bonk", "dogwifcoin", "popcat", "raydium", "jito-governance-token"];
   saveMandate({ ...m, whitelist: nextList });
 }
 
@@ -423,7 +420,7 @@ export function WalletAuthGate({
             <div className="text-xs font-semibold text-slate-900 dark:text-white">
               1. Solana Desk Focus
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {FOCUS_OPTIONS.map((opt) => {
                 const active = onboarding.tradingFocus === opt.id;
                 return (

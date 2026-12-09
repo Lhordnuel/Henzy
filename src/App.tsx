@@ -10,28 +10,37 @@ import { SolflareWalletAdapter } from "@solana/wallet-adapter-solflare";
 import { PublicKey } from "@solana/web3.js";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import {
-  CandlestickChart,
+  Briefcase,
   LayoutGrid,
+  Loader2,
   LogIn,
   LogOut,
   MessageSquare,
   Monitor,
   Moon,
   PanelLeft,
+  Search,
   Settings,
-  SlidersHorizontal,
+  ShieldAlert,
   Sun,
   Wallet as WalletIcon,
+  Wrench,
 } from "lucide-react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChartModal } from "./components/ChartModal";
 import { ChatPanel } from "./components/ChatPanel";
+import {
+  type ChartModalTarget,
+  DexScreenerTable,
+  type InspectedTokenTarget,
+  type ScreenerFeedTab,
+} from "./components/DexScreenerTable";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { FullTradeChatView } from "./components/FullTradeChatView";
 import { LandingView } from "./components/LandingView";
 import { OnboardingChat } from "./components/OnboardingChat";
 import { SidebarPanel } from "./components/SidebarPanel";
-import { StudioPanel, type StudioTab } from "./components/StudioPanel";
+import { TokenAuditDrawer } from "./components/TokenAuditDrawer";
 import { WalletAuthGate } from "./components/WalletAuthGate";
 import {
   ThemeProvider,
@@ -43,16 +52,22 @@ import {
   signOutFirebase,
   testFirestoreConnection,
 } from "./lib/firebase";
+import { normalizeCoinId } from "./services/coingecko";
 import {
   ensureUserProfile,
   setFirestoreActiveUser,
 } from "./services/firestoreSync";
 import { type GeminiContent, sendHenzyMessage } from "./services/henzyChat";
+import { runMemeResearch } from "./services/memeResearch";
 import { scanAndMaybeTextFirst } from "./services/opportunityScanner";
 import {
   computePortfolioSnapshot,
   getLivePaperPortfolio,
 } from "./services/portfolio";
+import {
+  fetchGeminiHealth,
+  isValidSolanaMintFormat,
+} from "./services/rugAnalyzer";
 import {
   fetchSolanaWalletContext,
   getEffectiveSolanaPublicKey,
@@ -82,6 +97,7 @@ import type {
   AuditLogEntry,
   ChatMessage,
   DraftedPost,
+  GeminiHealthDiagnostic,
   HenzyUserMemory,
   MorningBriefData,
   PortfolioSnapshot,
@@ -92,7 +108,6 @@ import type {
 } from "./types/henzy";
 
 type AppView = "landing" | "onboarding" | "workspace";
-type WorkspaceMode = "standard" | "full_chart";
 
 function HenzyWorkspace({
   firebaseUser,
@@ -106,16 +121,27 @@ function HenzyWorkspace({
   const { publicKey, connected } = useWallet();
   const { themeMode, resolvedTheme, setThemeMode } = useTheme();
 
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("standard");
+  // DEX-first workspace state
+  const [screenerFeed, setScreenerFeed] = useState<ScreenerFeedTab>("launches");
   const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
-  const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
-  const [deskBadge, setDeskBadge] = useState(false);
-  const [studioTab, setStudioTab] = useState<StudioTab>("trade_desk");
-  const [stagedOpportunity, setStagedOpportunity] =
-    useState<ProactiveOpportunityMeta | null>(null);
+  const [inspectedToken, setInspectedToken] =
+    useState<InspectedTokenTarget | null>(null);
+  const [chartTarget, setChartTarget] = useState<ChartModalTarget | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [rightFocus, setRightFocus] = useState<"audit" | "chat">("audit");
+  const [chatUnread, setChatUnread] = useState(false);
+  const [caInput, setCaInput] = useState("");
+  const [caError, setCaError] = useState<string | null>(null);
+  const [caResolving, setCaResolving] = useState(false);
   const [scanningNow, setScanningNow] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [probingGemini, setProbingGemini] = useState(false);
+  const [geminiDiag, setGeminiDiag] = useState<GeminiHealthDiagnostic | null>(
+    null
+  );
   const settingsRef = useRef<HTMLDivElement>(null);
+  const chatOpenRef = useRef(chatOpen);
+  chatOpenRef.current = chatOpen;
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -215,7 +241,16 @@ function HenzyWorkspace({
       setTradingFocus(latestOnboarding.tradingFocus);
       setLinkedWalletAddress(latestOnboarding.walletAddress || "");
       const restoredMsgs = loadChatMessages();
-      setMessages(restoredMsgs);
+      setMessages((prev) => {
+        if (
+          !chatOpenRef.current &&
+          restoredMsgs.length > prev.length &&
+          restoredMsgs[restoredMsgs.length - 1]?.role === "henzy"
+        ) {
+          setChatUnread(true);
+        }
+        return restoredMsgs;
+      });
       setGeminiHistory((prev) =>
         prev.length === 0 && restoredMsgs.length > 0
           ? restoredMsgs
@@ -290,36 +325,122 @@ function HenzyWorkspace({
   }, [handleScanOpportunity]);
 
   const handleOpenOpportunity = useCallback((opp: ProactiveOpportunityMeta) => {
-    setStagedOpportunity(opp);
-    setWorkspaceMode("full_chart");
+    setChartTarget({
+      coinId: opp.coinId,
+      symbol: opp.symbol,
+      name: opp.symbol,
+    });
   }, []);
 
   useEffect(() => {
-    if (rightDrawerOpen) {
-      setDeskBadge(false);
+    if (chatOpen) {
+      setChatUnread(false);
     }
-  }, [rightDrawerOpen]);
+  }, [chatOpen]);
 
   const toggleLeftDrawer = useCallback(() => {
-    setWorkspaceMode("standard");
     setLeftDrawerOpen((open) => {
       const next = !open;
       if (next && typeof window !== "undefined" && window.innerWidth < 1024) {
-        setRightDrawerOpen(false);
+        setInspectedToken(null);
+        setChatOpen(false);
       }
       return next;
     });
   }, []);
 
-  const toggleRightDrawer = useCallback(() => {
-    setWorkspaceMode("standard");
-    setRightDrawerOpen((open) => {
+  const toggleChatPanel = useCallback(() => {
+    setChatOpen((open) => {
       const next = !open;
-      if (next && typeof window !== "undefined" && window.innerWidth < 1024) {
-        setLeftDrawerOpen(false);
+      if (next) {
+        setRightFocus("chat");
+        setChatUnread(false);
+        if (typeof window !== "undefined" && window.innerWidth < 1024) {
+          setLeftDrawerOpen(false);
+        }
+      } else if (inspectedToken) {
+        setRightFocus("audit");
       }
       return next;
     });
+  }, [inspectedToken]);
+
+  const handleSelectToken = useCallback((target: InspectedTokenTarget) => {
+    setInspectedToken(target);
+    setRightFocus("audit");
+    setCaError(null);
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      setLeftDrawerOpen(false);
+    }
+  }, []);
+
+  const handleScanTokenMint = useCallback((mint: string) => {
+    setInspectedToken({
+      mint,
+      coinId: normalizeCoinId(mint),
+      symbol: `${mint.slice(0, 4)}..${mint.slice(-4)}`,
+      name: "Solana Token",
+      defaultTab: "rug",
+    });
+    setRightFocus("audit");
+    setCaError(null);
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      setLeftDrawerOpen(false);
+    }
+  }, []);
+
+  const handleQuickCaSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = caInput.trim();
+    if (!q) return;
+    setCaError(null);
+
+    if (isValidSolanaMintFormat(q)) {
+      handleScanTokenMint(q);
+      setCaInput("");
+      return;
+    }
+
+    setCaResolving(true);
+    try {
+      const rep = await runMemeResearch(q);
+      if (rep.found && rep.mint) {
+        handleSelectToken({
+          mint: rep.mint,
+          coinId: normalizeCoinId(rep.symbol),
+          symbol: rep.symbol,
+          name: rep.name,
+          priceUsd: rep.priceUsd,
+          defaultTab: "rug",
+        });
+        setCaInput("");
+      } else {
+        setCaError("Paste a valid Solana CA (32-44 char Base58) or active ticker.");
+      }
+    } catch {
+      setCaError("Unable to resolve ticker — paste full Solana mint address.");
+    } finally {
+      setCaResolving(false);
+    }
+  };
+
+  const handleTestGeminiServer = useCallback(async () => {
+    setProbingGemini(true);
+    try {
+      const diag = await fetchGeminiHealth(true);
+      setGeminiDiag(diag);
+    } catch (err) {
+      setGeminiDiag({
+        ok: false,
+        hasGeminiKey: false,
+        probe: {
+          ok: false,
+          error: err instanceof Error ? err.message : "Health check failed.",
+        },
+      });
+    } finally {
+      setProbingGemini(false);
+    }
   }, []);
 
   const handleAuditWallet = (ctx: WalletContextData) => {
@@ -330,14 +451,19 @@ function HenzyWorkspace({
           `${t.symbol}: ${t.amount.toLocaleString(undefined, { maximumFractionDigits: 3 })} ($${(t.usdValue ?? 0).toFixed(2)}, ${t.riskLevel || "verified"})`
       )
       .join("; ");
-    const prompt = `Audit my linked Solana wallet (${ctx.address}): ${ctx.sol.toFixed(4)} SOL ($${(ctx.solUsdValue ?? 0).toFixed(2)}), total ~$${(ctx.totalUsdValue ?? 0).toFixed(2)}. Holdings: ${topHoldings || "SOL only"}.${ctx.riskFlags?.length ? ` Flags: ${ctx.riskFlags.join(" | ")}.` : ""} Check concentration vs my mandate and tell me what to trim or watch.`;
+    const prompt = `Audit my linked Solana wallet (${ctx.address}): ${ctx.sol.toFixed(4)} SOL ($${(ctx.solUsdValue ?? 0).toFixed(2)}), total ~$${(ctx.totalUsdValue ?? 0).toFixed(2)}. Holdings: ${topHoldings || "SOL only"}.${ctx.riskFlags?.length ? ` Flags: ${ctx.riskFlags.join(" | ")}.` : ""} Check concentration vs my mandate and tell me which CA to deep-scan or trim.`;
     setLeftDrawerOpen(false);
+    setChatOpen(true);
+    setRightFocus("chat");
     void handleSendMessage(prompt);
   };
 
   const handleSendMessage = async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || isSending) return;
+
+    setChatOpen(true);
+    setRightFocus("chat");
 
     const userMsg: ChatMessage = {
       id: `msg_u_${Date.now()}`,
@@ -365,26 +491,11 @@ function HenzyWorkspace({
         onToolCalled: (toolName) => {
           if (
             toolName === "generate_morning_brief" ||
-            toolName === "generate_after_report"
-          ) {
-            setStudioTab("briefs");
-            setDeskBadge(true);
-          } else if (
-            toolName === "research_meme_coin" ||
-            toolName === "audit_solana_token_safety" ||
-            toolName === "simulate_jupiter_swap" ||
-            toolName === "place_alpaca_paper_order" ||
-            toolName === "get_perp_markets" ||
-            toolName === "place_perp_paper_order"
-          ) {
-            setStudioTab("trade_desk");
-            setDeskBadge(true);
-          } else if (
+            toolName === "generate_after_report" ||
             toolName === "draft_content" ||
             toolName === "analyze_user_voice"
           ) {
-            setStudioTab("content");
-            setDeskBadge(true);
+            setScreenerFeed("studio");
           }
         },
       });
@@ -430,21 +541,24 @@ function HenzyWorkspace({
     saveChatMessages([]);
   };
 
-  const activeMobileTab =
-    workspaceMode === "full_chart"
-      ? "chart"
-      : leftDrawerOpen
-        ? "portfolio"
-        : rightDrawerOpen
-          ? "desk"
-          : "chat";
+  const showAuditPane = Boolean(inspectedToken);
+  const showChatPane = chatOpen;
+  const hasAnyRightPane = showAuditPane || showChatPane;
+
+  const activeMobileTab = leftDrawerOpen
+    ? "portfolio"
+    : showChatPane && rightFocus === "chat"
+      ? "chat"
+      : showAuditPane
+        ? "audit"
+        : "screener";
 
   return (
     <div className="h-dvh flex flex-col bg-slate-50 dark:bg-black text-slate-900 dark:text-[#F4F4F5] overflow-hidden">
       {/* Clean 3-Zone Top Bar */}
-      <header className="h-14 shrink-0 px-4 lg:px-6 border-b border-slate-200 dark:border-white/[0.08] bg-white/95 dark:bg-black/95 backdrop-blur-xl flex items-center justify-between gap-4 relative z-40">
+      <header className="h-14 shrink-0 px-3 sm:px-4 lg:px-5 border-b border-slate-200 dark:border-white/[0.08] bg-white/95 dark:bg-black/95 backdrop-blur-xl flex items-center justify-between gap-3 relative z-40">
         {/* Left Zone: Brand + Portfolio Drawer Toggle */}
-        <div className="flex items-center gap-3 min-w-0 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
           <span className="text-base lg:text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
             Henzy
           </span>
@@ -453,8 +567,8 @@ function HenzyWorkspace({
             type="button"
             onClick={toggleLeftDrawer}
             className={`hidden lg:inline-flex min-h-[34px] items-center gap-1.5 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
-              leftDrawerOpen && workspaceMode === "standard"
-                ? "bg-slate-900/10 border-slate-300 text-slate-900 dark:bg-white/[0.1] dark:border-white/[0.2] dark:text-white"
+              leftDrawerOpen
+                ? "bg-slate-900 text-white border-slate-900 dark:bg-[#F4F4F5] dark:text-black dark:border-[#F4F4F5] font-semibold"
                 : "bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900 hover:border-slate-300 dark:bg-[#0B0B0E] dark:border-white/[0.08] dark:text-[#A1A1AA] dark:hover:text-white dark:hover:border-white/[0.16]"
             }`}
           >
@@ -463,53 +577,63 @@ function HenzyWorkspace({
           </button>
         </div>
 
-        {/* Center Zone: Chat / Chart Switcher + Solana Desk Drawer Toggle */}
-        <div className="hidden sm:flex items-center gap-3 shrink-0">
-          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.1]">
-            <button
-              type="button"
-              onClick={() => setWorkspaceMode("standard")}
-              className={`min-h-[30px] px-3 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
-                workspaceMode === "standard"
-                  ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
-                  : "text-slate-600 hover:text-slate-900 dark:text-[#8E8E98] dark:hover:text-white"
+        {/* Center Zone: Instant Paste-CA Audit Input */}
+        <form
+          onSubmit={handleQuickCaSubmit}
+          className="hidden sm:flex items-center gap-1.5 flex-1 max-w-md mx-2"
+        >
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-3.5 h-3.5 text-slate-400 dark:text-[#71717A] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={caInput}
+              onChange={(e) => {
+                setCaInput(e.target.value);
+                if (caError) setCaError(null);
+              }}
+              placeholder={
+                caError || "Paste Solana CA (mint) or ticker to rug-audit..."
+              }
+              aria-label="Paste Solana contract address or ticker"
+              className={`w-full min-h-[34px] pl-8 pr-3 rounded-lg bg-slate-100 dark:bg-[#0B0B0E] border text-xs font-mono text-slate-900 dark:text-white placeholder:font-sans focus:outline-none ${
+                caError
+                  ? "border-red-400 dark:border-red-500/60 placeholder:text-red-600 dark:placeholder:text-red-300"
+                  : "border-slate-200 dark:border-white/[0.1] placeholder:text-slate-400 dark:placeholder:text-[#71717A] focus:border-slate-400 dark:focus:border-white/35"
               }`}
-            >
-              Chat
-            </button>
-            <button
-              type="button"
-              onClick={() => setWorkspaceMode("full_chart")}
-              className={`min-h-[30px] px-3 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                workspaceMode === "full_chart"
-                  ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
-                  : "text-slate-600 hover:text-slate-900 dark:text-[#8E8E98] dark:hover:text-white"
-              }`}
-            >
-              <CandlestickChart className="w-3.5 h-3.5" />
-              <span>Chart</span>
-            </button>
+            />
           </div>
+          <button
+            type="submit"
+            disabled={caResolving || !caInput.trim()}
+            className="min-h-[34px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap shrink-0"
+          >
+            {caResolving ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <ShieldAlert className="w-3.5 h-3.5" />
+            )}
+            <span>Scan CA</span>
+          </button>
+        </form>
 
+        {/* Right Zone: Collapsible Coach Chat, Wallet Link, Sync & Settings */}
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={toggleRightDrawer}
+            onClick={toggleChatPanel}
             className={`hidden lg:inline-flex relative min-h-[34px] items-center gap-1.5 px-3 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
-              rightDrawerOpen && workspaceMode === "standard"
-                ? "bg-slate-900/10 border-slate-300 text-slate-900 dark:bg-white/[0.1] dark:border-white/[0.2] dark:text-white"
-                : "bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900 hover:border-slate-300 dark:bg-[#0B0B0E] dark:border-white/[0.08] dark:text-[#A1A1AA] dark:hover:text-white dark:hover:border-white/[0.16]"
+              chatOpen
+                ? "bg-slate-900 text-white border-slate-900 dark:bg-[#F4F4F5] dark:text-black dark:border-[#F4F4F5] font-semibold"
+                : "bg-slate-100 border-slate-200 text-slate-700 hover:text-slate-900 hover:border-slate-300 dark:bg-[#0B0B0E] dark:border-white/[0.08] dark:text-[#D4D4D8] dark:hover:text-white dark:hover:border-white/[0.18]"
             }`}
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>Solana Desk</span>
-            {deskBadge && !rightDrawerOpen && (
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span>Coach Chat</span>
+            {chatUnread && !chatOpen && (
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" />
             )}
           </button>
-        </div>
 
-        {/* Right Zone: Optional Wallet Link, Sync & Settings */}
-        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onOpenAuthGate}
@@ -539,7 +663,7 @@ function HenzyWorkspace({
               className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-xs text-slate-600 hover:text-slate-900 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] dark:border-white/[0.08] dark:text-[#A1A1AA] dark:hover:text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Sign out</span>
+              <span className="hidden xl:inline">Sign out</span>
             </button>
           ) : (
             <button
@@ -548,18 +672,18 @@ function HenzyWorkspace({
               className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-xs text-slate-700 hover:text-slate-900 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] dark:border-white/[0.1] dark:text-[#E4E4E7] flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <LogIn className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Sync</span>
+              <span className="hidden xl:inline">Sync</span>
             </button>
           )}
 
-          {/* Settings Menu (Theme Selector) */}
+          {/* Settings Menu (Theme Selector + Gemini Check) */}
           <div className="relative" ref={settingsRef}>
             <button
               type="button"
               onClick={() => setSettingsOpen((prev) => !prev)}
               aria-label="Settings"
               aria-expanded={settingsOpen}
-              title="Appearance & theme settings"
+              title="Appearance & AI diagnostics"
               className={`min-h-[34px] min-w-[34px] px-2 rounded-lg border flex items-center justify-center transition-colors ${
                 settingsOpen
                   ? "bg-slate-900 text-white border-slate-900 dark:bg-[#F4F4F5] dark:text-black dark:border-[#F4F4F5]"
@@ -629,8 +753,63 @@ function HenzyWorkspace({
                   <p className="text-[11px] text-slate-500 dark:text-[#71717A] leading-relaxed">
                     {themeMode === "system"
                       ? "Automatically matches your operating system theme."
-                      : "Applied immediately across chat, charts, and panels."}
+                      : "Applied immediately across screener, audits, and chat."}
                   </p>
+
+                  <div className="pt-2.5 border-t border-slate-200 dark:border-white/[0.08] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                        AI Connection Check
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleTestGeminiServer()}
+                        disabled={probingGemini}
+                        className="min-h-[28px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[11px] font-medium text-slate-900 dark:text-white flex items-center gap-1 whitespace-nowrap"
+                      >
+                        {probingGemini ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Wrench className="w-3 h-3" />
+                        )}
+                        <span>Test Gemini</span>
+                      </button>
+                    </div>
+                    {geminiDiag && (
+                      <div className="rounded-lg bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.08] p-2 text-[11px] text-slate-700 dark:text-[#D4D4D8] space-y-0.5 tabular-nums">
+                        <div>
+                          Runtime:{" "}
+                          <strong>{geminiDiag.runtime || "server"}</strong> · Key:{" "}
+                          <strong>
+                            {geminiDiag.hasGeminiKey ? "Set" : "Missing"}
+                          </strong>
+                        </div>
+                        {geminiDiag.probe && (
+                          <div>
+                            Probe:{" "}
+                            <strong
+                              className={
+                                geminiDiag.probe.ok
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-red-600 dark:text-red-400"
+                              }
+                            >
+                              {geminiDiag.probe.ok ? "OK" : "FAILED"}
+                            </strong>
+                            {geminiDiag.probe.model
+                              ? ` · ${geminiDiag.probe.model}`
+                              : ""}
+                            {geminiDiag.probe.latencyMs
+                              ? ` (${geminiDiag.probe.latencyMs}ms)`
+                              : ""}
+                            {geminiDiag.probe.error
+                              ? ` — ${geminiDiag.probe.error}`
+                              : ""}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </motion.div>
               )}
             </AnimatePresence>
@@ -638,176 +817,286 @@ function HenzyWorkspace({
         </div>
       </header>
 
-      {workspaceMode === "full_chart" ? (
-        <FullTradeChatView
-          messages={messages}
-          streamingText={streamingText}
-          toolStatus={toolStatus}
-          isSending={isSending}
-          onSendMessage={handleSendMessage}
-          onClearChat={handleClearChat}
-          onExitFullView={() => setWorkspaceMode("standard")}
-          stagedOpportunity={stagedOpportunity}
-          onConsumeOpportunity={() => setStagedOpportunity(null)}
-          onScanNow={() => handleScanOpportunity({ force: true })}
-          scanningNow={scanningNow}
-        />
-      ) : (
-        <>
-          {/* Chat-First Center Stage + Collapsible Left/Right Drawers */}
-          <div className="flex-1 min-h-0 relative flex overflow-hidden">
-            {/* Mobile drawer backdrop */}
-            {(leftDrawerOpen || rightDrawerOpen) && (
-              <button
-                type="button"
-                aria-label="Close open drawer"
-                onClick={() => {
-                  setLeftDrawerOpen(false);
-                  setRightDrawerOpen(false);
-                }}
-                className="lg:hidden fixed inset-0 top-14 bottom-14 bg-slate-950/35 dark:bg-black/70 z-20"
-              />
-            )}
+      {/* Main DEX-First Workspace: Left Portfolio + Primary DexScreener Table + Right Audit/Chat */}
+      <div className="flex-1 min-h-0 relative flex overflow-hidden">
+        {/* Mobile drawer backdrop */}
+        {(leftDrawerOpen || hasAnyRightPane) && (
+          <button
+            type="button"
+            aria-label="Close open drawer"
+            onClick={() => {
+              setLeftDrawerOpen(false);
+              setInspectedToken(null);
+              setChatOpen(false);
+            }}
+            className="lg:hidden fixed inset-0 top-14 bottom-14 bg-slate-950/35 dark:bg-black/70 z-20"
+          />
+        )}
 
-            {/* Left Collapsible Drawer: Portfolio, Wallet & Mandate */}
-            {leftDrawerOpen && (
-              <div className="absolute inset-y-0 left-0 z-30 w-[310px] max-w-[88vw] lg:static lg:z-auto lg:w-[300px] shrink-0 h-full bg-white dark:bg-black shadow-2xl lg:shadow-none">
-                <SidebarPanel
-                  portfolio={portfolio}
-                  walletContext={walletContext}
-                  onWalletRefresh={setWalletContext}
-                  onPortfolioRefresh={refreshPortfolioLive}
-                  refreshingPortfolio={refreshingPortfolio}
-                  onAuditWallet={handleAuditWallet}
-                  onOpenAuthGate={onOpenAuthGate}
-                  onClose={() => setLeftDrawerOpen(false)}
+        {/* Left Collapsible Drawer: Portfolio, Wallet & Mandate */}
+        {leftDrawerOpen && (
+          <div className="absolute inset-y-0 left-0 z-30 w-[310px] max-w-[88vw] lg:static lg:z-auto lg:w-[300px] shrink-0 h-full bg-white dark:bg-black shadow-2xl lg:shadow-none">
+            <SidebarPanel
+              portfolio={portfolio}
+              walletContext={walletContext}
+              onWalletRefresh={setWalletContext}
+              onPortfolioRefresh={refreshPortfolioLive}
+              refreshingPortfolio={refreshingPortfolio}
+              onAuditWallet={handleAuditWallet}
+              onScanTokenMint={handleScanTokenMint}
+              onOpenAuthGate={onOpenAuthGate}
+              onClose={() => setLeftDrawerOpen(false)}
+            />
+          </div>
+        )}
+
+        {/* Primary Center Stage: DexScreener-Style Solana Screener */}
+        <DexScreenerTable
+          activeFeed={screenerFeed}
+          onFeedChange={setScreenerFeed}
+          selectedMint={inspectedToken?.mint ?? null}
+          selectedSymbol={inspectedToken?.symbol ?? null}
+          onSelectToken={handleSelectToken}
+          onOpenChart={(target) => setChartTarget(target)}
+          portfolio={portfolio}
+          refreshingPortfolio={refreshingPortfolio}
+          onRefreshPortfolio={refreshPortfolioLive}
+          studioProps={{
+            morningBrief,
+            afterReport,
+            pastPostsRaw,
+            voiceProfile,
+            drafts,
+            auditLog,
+            userMemory,
+            onTriggerPrompt: (prompt) => {
+              setChatOpen(true);
+              setRightFocus("chat");
+              void handleSendMessage(prompt);
+            },
+          }}
+        />
+
+        {/* Right Rail: Token Audit & Paper Swap Drawer AND/OR Collapsible Coach Chat */}
+        {hasAnyRightPane && (
+          <div
+            className={`absolute inset-y-0 right-0 z-30 w-full sm:w-[430px] max-w-[95vw] lg:static lg:z-auto shrink-0 h-full flex bg-white dark:bg-black shadow-2xl lg:shadow-none ${
+              showAuditPane && showChatPane
+                ? "lg:w-[430px] 2xl:w-[820px]"
+                : "lg:w-[430px]"
+            }`}
+          >
+            {/* Below 2xl when BOTH Audit & Coach Chat are open: clean top tab toggle */}
+            {showAuditPane && showChatPane ? (
+              <div className="flex-1 min-w-0 h-full flex 2xl:grid 2xl:grid-cols-[430px_390px]">
+                <div
+                  className={`flex-1 min-w-0 h-full flex flex-col ${
+                    rightFocus === "audit" ? "flex" : "hidden 2xl:flex"
+                  }`}
+                >
+                  <div className="2xl:hidden px-3 py-1.5 border-b border-l border-slate-200 dark:border-white/[0.08] bg-slate-100 dark:bg-[#0B0B0E] flex items-center justify-between gap-2 shrink-0">
+                    <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-white dark:bg-black border border-slate-200 dark:border-white/[0.08] flex-1">
+                      <button
+                        type="button"
+                        onClick={() => setRightFocus("audit")}
+                        className="min-h-[26px] rounded-md text-[11px] font-semibold bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black"
+                      >
+                        Audit &amp; Swap
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRightFocus("chat")}
+                        className="min-h-[26px] rounded-md text-[11px] font-medium text-slate-500 dark:text-[#8E8E98]"
+                      >
+                        Coach Chat
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex-1 min-h-0">
+                    <TokenAuditDrawer
+                      target={inspectedToken!}
+                      onClose={() => setInspectedToken(null)}
+                      onOpenChart={(t) => setChartTarget(t)}
+                      onAskHenzy={(prompt) => void handleSendMessage(prompt)}
+                    />
+                  </div>
+                </div>
+
+                <div
+                  className={`flex-1 min-w-0 h-full flex flex-col border-l border-slate-200 dark:border-white/[0.08] ${
+                    rightFocus === "chat" ? "flex" : "hidden 2xl:flex"
+                  }`}
+                >
+                  <div className="2xl:hidden px-3 py-1.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-100 dark:bg-[#0B0B0E] flex items-center justify-between gap-2 shrink-0">
+                    <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-white dark:bg-black border border-slate-200 dark:border-white/[0.08] flex-1">
+                      <button
+                        type="button"
+                        onClick={() => setRightFocus("audit")}
+                        className="min-h-[26px] rounded-md text-[11px] font-medium text-slate-500 dark:text-[#8E8E98]"
+                      >
+                        Audit &amp; Swap
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRightFocus("chat")}
+                        className="min-h-[26px] rounded-md text-[11px] font-semibold bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black"
+                      >
+                        Coach Chat
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex-1 min-h-0">
+                    <ChatPanel
+                      messages={messages}
+                      streamingText={streamingText}
+                      toolStatus={toolStatus}
+                      isSending={isSending}
+                      onSendMessage={handleSendMessage}
+                      onClearChat={handleClearChat}
+                      tradingFocus={tradingFocus}
+                      onOpenOpportunity={handleOpenOpportunity}
+                      onScanOpportunities={() =>
+                        handleScanOpportunity({ force: true })
+                      }
+                      scanningOpportunities={scanningNow}
+                      walletConnected={Boolean(walletContext.address)}
+                      onOpenWalletModal={onOpenAuthGate}
+                      onClose={() => setChatOpen(false)}
+                    />
+                  </div>
+                </div>
+              </div>
+            ) : showAuditPane && inspectedToken ? (
+              <div className="flex-1 min-w-0 h-full">
+                <TokenAuditDrawer
+                  target={inspectedToken}
+                  onClose={() => setInspectedToken(null)}
+                  onOpenChart={(t) => setChartTarget(t)}
+                  onAskHenzy={(prompt) => void handleSendMessage(prompt)}
                 />
               </div>
-            )}
-
-            {/* Center Stage: Full Unrestricted Chat */}
-            <div className="flex-1 min-w-0 h-full">
-              <ChatPanel
-                messages={messages}
-                streamingText={streamingText}
-                toolStatus={toolStatus}
-                isSending={isSending}
-                onSendMessage={handleSendMessage}
-                onClearChat={handleClearChat}
-                tradingFocus={tradingFocus}
-                onOpenOpportunity={handleOpenOpportunity}
-                onScanOpportunities={() => handleScanOpportunity({ force: true })}
-                scanningOpportunities={scanningNow}
-                walletConnected={Boolean(walletContext.address)}
-                onOpenWalletModal={onOpenAuthGate}
-              />
-            </div>
-
-            {/* Right Collapsible Drawer: Solana Desk, Briefs & Studio */}
-            {rightDrawerOpen && (
-              <div className="absolute inset-y-0 right-0 z-30 w-[380px] max-w-[92vw] lg:static lg:z-auto lg:w-[420px] shrink-0 h-full bg-white dark:bg-black shadow-2xl lg:shadow-none">
-                <StudioPanel
-                  activeTab={studioTab}
-                  onTabChange={setStudioTab}
-                  morningBrief={morningBrief}
-                  afterReport={afterReport}
-                  pastPostsRaw={pastPostsRaw}
-                  voiceProfile={voiceProfile}
-                  drafts={drafts}
-                  auditLog={auditLog}
-                  userMemory={userMemory}
-                  onTriggerPrompt={(prompt) => {
-                    if (typeof window !== "undefined" && window.innerWidth < 1024) {
-                      setRightDrawerOpen(false);
-                    }
-                    void handleSendMessage(prompt);
-                  }}
-                  onOpenFullChart={() => {
-                    setRightDrawerOpen(false);
-                    setWorkspaceMode("full_chart");
-                  }}
-                  onClose={() => setRightDrawerOpen(false)}
+            ) : (
+              <div className="flex-1 min-w-0 h-full border-l border-slate-200 dark:border-white/[0.08]">
+                <ChatPanel
+                  messages={messages}
+                  streamingText={streamingText}
+                  toolStatus={toolStatus}
+                  isSending={isSending}
+                  onSendMessage={handleSendMessage}
+                  onClearChat={handleClearChat}
+                  tradingFocus={tradingFocus}
+                  onOpenOpportunity={handleOpenOpportunity}
+                  onScanOpportunities={() =>
+                    handleScanOpportunity({ force: true })
+                  }
+                  scanningOpportunities={scanningNow}
+                  walletConnected={Boolean(walletContext.address)}
+                  onOpenWalletModal={onOpenAuthGate}
+                  onClose={() => setChatOpen(false)}
                 />
               </div>
             )}
           </div>
+        )}
+      </div>
 
-          {/* Mobile Bottom Bar (< lg) */}
-          <nav className="lg:hidden shrink-0 border-t border-slate-200 dark:border-white/[0.08] bg-white/95 dark:bg-black/95 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]">
-            <div className="grid grid-cols-4 h-14 px-1">
-              {[
-                {
-                  id: "chat",
-                  label: "Chat",
-                  icon: MessageSquare,
-                  onClick: () => {
-                    setWorkspaceMode("standard");
-                    setLeftDrawerOpen(false);
-                    setRightDrawerOpen(false);
-                  },
-                },
-                {
-                  id: "chart",
-                  label: "Chart",
-                  icon: CandlestickChart,
-                  onClick: () => {
-                    setLeftDrawerOpen(false);
-                    setRightDrawerOpen(false);
-                    setWorkspaceMode("full_chart");
-                  },
-                },
-                {
-                  id: "portfolio",
-                  label: "Portfolio",
-                  icon: WalletIcon,
-                  onClick: toggleLeftDrawer,
-                },
-                {
-                  id: "desk",
-                  label: "Desk",
-                  icon: LayoutGrid,
-                  onClick: toggleRightDrawer,
-                },
-              ].map((item) => {
-                const Icon = item.icon;
-                const active = activeMobileTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={item.onClick}
-                    className="relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-transform"
-                  >
-                    {active && (
-                      <motion.span
-                        layoutId="mobile-nav-indicator"
-                        transition={{ type: "spring", stiffness: 500, damping: 38 }}
-                        className="absolute top-0 w-8 h-[2px] rounded-full bg-slate-900 dark:bg-white"
-                      />
-                    )}
-                    <Icon
-                      className={`w-[18px] h-[18px] transition-colors ${
-                        active
-                          ? "text-slate-900 dark:text-white"
-                          : "text-slate-400 dark:text-[#71717A]"
-                      }`}
-                    />
-                    <span
-                      className={`text-[10px] font-medium tracking-tight transition-colors ${
-                        active
-                          ? "text-slate-900 dark:text-white"
-                          : "text-slate-500 dark:text-[#71717A]"
-                      }`}
-                    >
-                      {item.label}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </nav>
-        </>
-      )}
+      {/* Click-Only Chart Overlay */}
+      <AnimatePresence>
+        {chartTarget && (
+          <ChartModal
+            target={chartTarget}
+            portfolio={portfolio}
+            onClose={() => setChartTarget(null)}
+            onInspectToken={handleSelectToken}
+            onAskHenzy={(prompt) => void handleSendMessage(prompt)}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Mobile Bottom Bar (< lg) */}
+      <nav className="lg:hidden shrink-0 border-t border-slate-200 dark:border-white/[0.08] bg-white/95 dark:bg-black/95 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]">
+        <div className="grid grid-cols-4 h-14 px-1">
+          {[
+            {
+              id: "screener",
+              label: "Screener",
+              icon: LayoutGrid,
+              onClick: () => {
+                setLeftDrawerOpen(false);
+                setInspectedToken(null);
+                setChatOpen(false);
+              },
+            },
+            {
+              id: "audit",
+              label: "Audit",
+              icon: ShieldAlert,
+              onClick: () => {
+                setLeftDrawerOpen(false);
+                setChatOpen(false);
+                if (!inspectedToken) {
+                  handleScanTokenMint(
+                    "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
+                  );
+                } else {
+                  setRightFocus("audit");
+                }
+              },
+            },
+            {
+              id: "portfolio",
+              label: "Portfolio",
+              icon: Briefcase,
+              onClick: toggleLeftDrawer,
+            },
+            {
+              id: "chat",
+              label: "Coach",
+              icon: MessageSquare,
+              onClick: () => {
+                setLeftDrawerOpen(false);
+                setChatOpen(true);
+                setRightFocus("chat");
+              },
+            },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = activeMobileTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={item.onClick}
+                className="relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-transform"
+              >
+                {active && (
+                  <motion.span
+                    layoutId="mobile-nav-indicator"
+                    transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                    className="absolute top-0 w-8 h-[2px] rounded-full bg-slate-900 dark:bg-white"
+                  />
+                )}
+                <Icon
+                  className={`w-[18px] h-[18px] transition-colors ${
+                    active
+                      ? "text-slate-900 dark:text-white"
+                      : "text-slate-400 dark:text-[#71717A]"
+                  }`}
+                />
+                <span
+                  className={`text-[10px] font-medium tracking-tight transition-colors ${
+                    active
+                      ? "text-slate-900 dark:text-white"
+                      : "text-slate-500 dark:text-[#71717A]"
+                  }`}
+                >
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }

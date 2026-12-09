@@ -52,11 +52,11 @@ export function LandingView({
           </div>
 
           <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight text-slate-900 dark:text-white leading-[1.08] text-balance">
-            Your Solana trading mentor, minus the noise.
+            Spot Solana rugs before they drain your wallet.
           </h1>
 
           <p className="text-base sm:text-lg text-slate-600 dark:text-[#A1A1AA] leading-relaxed max-w-xl">
-            Chat freely about setups, CoinGecko market flow, Jupiter quotes, and Solana perps. Link a Solana wallet whenever you want live SPL audits—zero setup gates.
+            Paste any Solana CA for on-chain authority &amp; holder analysis, scan new DEX launches, audit your wallet against your mandate, and test entries with rug-scaled paper swaps.
           </p>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-2">
@@ -88,13 +88,13 @@ export function LandingView({
           <span className="text-slate-900 dark:text-[#F4F4F5] font-medium block mb-0.5">
             Live Solana Wallet Audit
           </span>
-          CoinGecko-priced SOL &amp; SPL balances with concentration &amp; thin-pool alerts.
+          CoinGecko-priced SOL &amp; SPL balances with concentration &amp; 1-click CA rug scans.
         </div>
         <div>
           <span className="text-slate-900 dark:text-[#F4F4F5] font-medium block mb-0.5">
-            Jupiter Quotes &amp; Pre-Swap Safety
+            AI Rug Analyzer &amp; Launches
           </span>
-          CoinGecko + DexScreener + Jupiter swap safety checks and Solana perp paper execution.
+          On-chain authorities, top-20 holder clustering, DexScreener launches, and rug-scaled Jupiter paper swaps.
         </div>
         <div>
           <span className="text-slate-900 dark:text-[#F4F4F5] font-medium block mb-0.5">

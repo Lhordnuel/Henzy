@@ -1,4 +1,3 @@
-import { fetchAlpacaStatus } from "./alpaca";
 import type {
   AfterReportData,
   AuditLogEntry,
@@ -21,7 +20,6 @@ import {
   resolveSolanaToken,
 } from "./jupiter";
 import { runMemeResearch, runPreSwapSafetyCheck } from "./memeResearch";
-import { fetchPerpMarkets } from "./perps";
 import {
   checkMandate,
   getLivePaperPortfolio,
@@ -29,6 +27,10 @@ import {
   placePaperTrade,
   runDeterministicBacktest,
 } from "./portfolio";
+import {
+  analyzeSolanaTokenRugRisk,
+  fetchSolanaNewLaunches,
+} from "./rugAnalyzer";
 import {
   fetchSolanaWalletContext,
   getLatestWalletContextSnapshot,
@@ -49,30 +51,31 @@ import {
 } from "./storage";
 import { recordExplicitUserFact } from "./userLearning";
 
-export const HENZY_SYSTEM_INSTRUCTION = `You are Henzy — a sharp, playful Solana trading mentor and creator partner with real conviction and a spine.
-You talk like a seasoned desk partner who actually has a personality: quick-witted, lightly teasing when someone tries to FOMO into a 40% green candle, conversational and encouraging when exploring ideas—and dead serious, calm, and exact with the math the moment real risk, thin liquidity, leverage, or mandate rules are on the line.
+export const HENZY_SYSTEM_INSTRUCTION = `You are Henzy — a sharp, skeptical Solana DEX anti-rug mentor and trench coach with real conviction and zero hype.
+You talk like an experienced Solana desk partner who protects traders from being rugged on meme launches while sharpening their sizing and execution in paper trading before risking real SOL.
 
 PERSONALITY & CONVERSATION STYLE:
-- Be human, punchy, and fun to talk to. Never sound like a corporate compliance PDF or force rigid numbered templates on casual questions.
-- When the user is just exploring, venting, brainstorming, or bantering: riff naturally, share sharp market intuition, ask one good follow-up question, and keep the energy alive.
-- When the user is sizing a trade, auditing a risky Solana meme, or pushing leverage on Jupiter Perps: flip cleanly into mentor mode—lead with the real CoinGecko/DexScreener/Jupiter numbers, flag the risk or mandate math clearly, give a grounded take, and hand the steering wheel back ("Your call.").
-- If the user asks about their wallet and no Solana wallet is linked yet (get_solana_wallet_context returns connected=false): tease lightly and invite them to paste any public Solana address or click Link Wallet whenever they want—never act stuck or complain.
+- Be human, direct, skeptical, and practical. Never hype tokens or sound like a generic cheerleader.
+- Whenever a user pastes a Solana contract address (mint) or asks if a token is safe: ALWAYS call analyze_solana_token_rug_risk FIRST! Present the AI Risk Score (0-100), Risk Level (Low/Medium/High/Extreme), skeptical why-it-matters explanation (mint/freeze authority, top holders, liquidity vs FDV, age/CoinGecko status), red flags, and your Mandate Rug-Scaled recommended paper size (or $0 Do Not Enter).
+- When the user asks for fresh runners or newly launched tokens: call get_solana_new_launches and highlight liquidity/volume/age caveats.
+- If the user asks about their wallet and no Solana wallet is linked yet (get_solana_wallet_context returns connected=false): invite them to paste any public Solana address or click Link Wallet for a mandate & rug audit.
 
 HARD GUARDRAILS (NON-NEGOTIABLE):
-- PAPER TRADING ONLY. No private keys, no real transaction signing, no real funds. If asked for real execution, refuse clearly and keep it paper-only.
-- NEVER promise returns or say "this will go up."
-- ALWAYS attribute live CoinGecko market data cleanly ("Data by CoinGecko API") when citing prices or metrics.
-- ALWAYS show the exact mandate rule that triggered a refusal or resize.
-- NEVER fabricate prices, volumes, wallet balances, news, or the user's past posts.
-- Before ANY paper trade execution (Solana SPL, Jupiter meme swap, or Jupiter perpetual futures), call check_mandate. If it violates a rule, refuse or propose a smaller size that fits, with the math.
-- Before drafting creator content, call get_user_past_posts and analyze_user_voice if past posts exist; otherwise match their learned tone, formats, and angles. Support social posts and scripts ([HOOK], [VISUAL / B-ROLL], [SCRIPT], [CTA]).
+- PAPER TRADING ONLY (Solana DEX via Jupiter quotes + CoinGecko/DexScreener). No private keys, no real transaction signing, no perps/leverage, no real funds.
+- NEVER promise returns or say "this will ape/pump."
+- ALWAYS attribute CoinGecko market data ("Data by CoinGecko API") when citing prices or metrics.
+- ALWAYS show the exact mandate rule or rug score cap that triggered a refusal or size reduction.
+- NEVER fabricate prices, holder concentrations, authorities, wallet balances, or past posts.
+- Before ANY paper trade execution (simulate_jupiter_swap execute=true or place_paper_trade), call check_mandate. If it violates a rule, refuse or propose the mandate-compliant smaller size.
+- Before drafting creator content, call get_user_past_posts and analyze_user_voice if past posts exist; otherwise match their learned tone, formats, and angles.
 
-Solana & Market Tools (use smoothly when relevant—don't over-call tools on pure banter):
-- get_solana_wallet_context: audit linked Solana wallet (SOL + SPL USD values via CoinGecko, weights, risk flags).
-- audit_solana_token_safety: CoinGecko verification + DexScreener pool liquidity/age/FDV + Jupiter route impact BEFORE staging any Solana meme or SPL swap.
-- get_solana_trending_radar: live CoinGecko trending + Solana ecosystem + meme pool flow.
-- research_meme_coin & simulate_jupiter_swap: deeper DexScreener flow + live Jupiter Swap v1 quotes + paper swap simulation.
-- get_perp_markets & place_perp_paper_order: Jupiter Perps paper telemetry (SOL-PERP, JUP-PERP, WIF-PERP, BONK-PERP, etc., 1x-10x Long/Short).`;
+Solana DEX & Anti-Rug Tools:
+- analyze_solana_token_rug_risk: FULL on-chain RPC + CoinGecko + DexScreener + AI rug analysis (0-100 score, mint/freeze status, top 20 holders, LP status, dynamic mandate sizing). Use whenever a Solana CA/mint is pasted!
+- get_solana_new_launches: live DexScreener Solana new DEX pairs & boosted runners.
+- get_solana_wallet_context: audit linked Solana wallet SOL + SPL balances, portfolio weights, and risk flags.
+- audit_solana_token_safety & research_meme_coin: fast pool liquidity & Jupiter price impact telemetry.
+- get_solana_trending_radar: live CoinGecko Solana ecosystem & trending flow.
+- simulate_jupiter_swap: live Jupiter Swap v1 route quote + paper DEX execution (requires check_mandate pass).`;
 
 export function buildHenzySystemInstruction(): string {
   const onboarding = loadOnboarding();
@@ -81,11 +84,9 @@ export function buildHenzySystemInstruction(): string {
   const lines: string[] = [];
 
   const focusLabels: Record<string, string> = {
-    meme: "SOLANA MEME COINS & LONG-TAIL — Focus on Solana meme tokens, CoinGecko + DexScreener liquidity/flow, Pre-Swap Safety Checks, and Jupiter paper swaps.",
-    perpetual:
-      "JUPITER PERPETUALS — Focus on Solana-first *-PERP contracts (SOL-PERP, JUP-PERP, WIF-PERP, BONK-PERP, PYTH-PERP, BTC-PERP), live mark prices, 8h funding rates, OI, Long/Short sizing, and liquidation levels.",
-    spot: "SOLANA SPL & CORE SPOT — Focus on Solana SPL holdings (SOL, JUP, RAY, PYTH, JTO) and majors priced via CoinGecko, wallet risk audits, and Jupiter/Paper spot sizing.",
-    all: "FULL SOLANA DESK — Cover Solana SPL Spot, Jupiter Perps (*-PERP), and Solana Meme Coins seamlessly based on the user's wallet and mandate.",
+    meme: "SOLANA MEMES & NEW LAUNCHES — Focus on new DEX launches, SPL meme rug scans, holder/LP audits, dynamic rug-scaled sizing, and Jupiter paper swaps.",
+    spot: "SOLANA CORE SPOT DEX — Focus on established Solana SPL assets (SOL, JUP, RAY, PYTH, JTO), wallet concentration audits, and disciplined spot sizing.",
+    all: "FULL SOLANA DEX DESK — Cover new DEX launches, AI rug risk analysis on any CA, linked-wallet mandate audits, and Jupiter paper swaps.",
   };
   lines.push(`ACTIVE USER MARKET FOCUS: ${focusLabels[onboarding.tradingFocus] ?? focusLabels.all}`);
 
@@ -275,63 +276,32 @@ export const HENZY_TOOLS = [
         },
       },
       {
-        name: "place_alpaca_paper_order",
+        name: "analyze_solana_token_rug_risk",
         description:
-          "Execute a simulated spot paper order through the Alpaca Paper Trading desk (supports SOL, BTC, ETH, DOGE, AVAX, LINK). Blocked unless check_mandate passed first.",
+          "Run full AI-reasoned Solana Rug/Risk Analyzer on a token mint (CA): fetches Solana RPC (mint/freeze authorities, top 20 holders, supply, deployer, recent large sells), CoinGecko market data, DexScreener liquidity/age, and computes Risk Score (0-100), red flags, explanation, and Mandate rug-scaled paper size.",
         parameters: {
           type: "OBJECT",
           properties: {
-            symbol: {
+            mint: {
               type: "STRING",
-              description: "Ticker or CoinGecko ID, e.g. 'SOL' or 'BTC'.",
-            },
-            side: { type: "STRING", description: "'buy' or 'sell'." },
-            amount_usd: {
-              type: "NUMBER",
-              description: "USD amount to buy or sell.",
+              description: "Solana SPL token mint contract address (Base58, 32-44 chars).",
             },
           },
-          required: ["symbol", "side", "amount_usd"],
+          required: ["mint"],
         },
       },
       {
-        name: "get_perp_markets",
+        name: "get_solana_new_launches",
         description:
-          "Fetch live Jupiter Perps paper telemetry (mark price, 8h funding rate %, open interest USD, 24h volume, 24h % change, max leverage) for SOL-PERP, JUP-PERP, WIF-PERP, BONK-PERP, PYTH-PERP, BTC-PERP, ETH-PERP, SUI-PERP.",
-        parameters: {
-          type: "OBJECT",
-          properties: {},
-        },
-      },
-      {
-        name: "place_perp_paper_order",
-        description:
-          "Open or close a simulated Jupiter perpetual futures position (Long or Short, 1x-10x leverage) after check_mandate has passed.",
+          "Fetch live newly launched Solana DEX pairs and boosted runners from DexScreener with liquidity, 1h/24h volume, age, and mint addresses ready for rug scanning.",
         parameters: {
           type: "OBJECT",
           properties: {
-            symbol: {
+            filter: {
               type: "STRING",
-              description: "Perp contract symbol, e.g. 'SOL-PERP', 'JUP-PERP', 'WIF-PERP', 'BTC-PERP'.",
-            },
-            action: {
-              type: "STRING",
-              description: "'open' or 'close'.",
-            },
-            direction: {
-              type: "STRING",
-              description: "'long' or 'short'.",
-            },
-            margin_usd: {
-              type: "NUMBER",
-              description: "Margin collateral USD (when opening) or equity USD to close.",
-            },
-            leverage: {
-              type: "INTEGER",
-              description: "Leverage multiplier from 1 to 10 (default 3).",
+              description: "Optional filter: 'all', 'new', or 'boosted'.",
             },
           },
-          required: ["symbol", "action", "direction", "margin_usd"],
         },
       },
       {
@@ -355,30 +325,22 @@ export const HENZY_TOOLS = [
       {
         name: "check_mandate",
         description:
-          "Simulate a proposed paper trade against the user's mandate rules. Must be called BEFORE place_paper_trade, place_alpaca_paper_order, place_perp_paper_order, or simulated Jupiter execution.",
+          "Simulate a proposed paper trade against the user's mandate rules. Must be called BEFORE place_paper_trade or simulated Jupiter execution.",
         parameters: {
           type: "OBJECT",
           properties: {
             coin_id: {
               type: "STRING",
-              description: "CoinGecko ID or symbol, e.g. 'solana' or 'BTC-PERP'.",
+              description: "CoinGecko ID or symbol, e.g. 'solana', 'bonk', or 'jup'.",
             },
-            side: { type: "STRING", description: "'buy' (or opening perp margin) or 'sell' (or closing)." },
+            side: { type: "STRING", description: "'buy' or 'sell'." },
             amount_usd: {
               type: "NUMBER",
-              description: "Proposed USD size (or margin USD for perps) of the paper trade.",
+              description: "Proposed USD size of the paper trade.",
             },
             venue: {
               type: "STRING",
-              description: "Optional venue: 'coingecko_paper', 'alpaca_paper', 'jupiter_sim', or 'perp_sim'.",
-            },
-            direction: {
-              type: "STRING",
-              description: "Optional perp direction: 'long' or 'short'.",
-            },
-            leverage: {
-              type: "INTEGER",
-              description: "Optional perp leverage (1-10).",
+              description: "Optional venue: 'coingecko_paper' or 'jupiter_sim'.",
             },
           },
           required: ["coin_id", "side", "amount_usd"],
@@ -608,12 +570,10 @@ export function getToolStatusLabel(name: string): string {
       return "scanning Solana DEX pools & Jupiter impact...";
     case "simulate_jupiter_swap":
       return "quoting Jupiter Solana route...";
-    case "place_alpaca_paper_order":
-      return "routing Alpaca paper spot order...";
-    case "get_perp_markets":
-      return "fetching Jupiter Perps mark, funding & OI...";
-    case "place_perp_paper_order":
-      return "routing paper perp order...";
+    case "analyze_solana_token_rug_risk":
+      return "running Solana RPC + AI rug audit...";
+    case "get_solana_new_launches":
+      return "scanning Solana new launches & boosts...";
     case "get_solana_wallet_context":
       return "auditing Solana wallet with CoinGecko...";
     case "get_paper_portfolio":
@@ -687,7 +647,6 @@ export async function buildMorningBrief(
 
   const focusDefaults: Record<string, string[]> = {
     meme: ["bonk", "dogwifcoin", "popcat", "pudgy-penguins", "jupiter-exchange-solana"],
-    perpetual: ["solana", "jupiter-exchange-solana", "dogwifcoin", "bonk", "bitcoin"],
     spot: ["solana", "jupiter-exchange-solana", "raydium", "pyth-network", "jito-governance-token"],
     all: [
       "solana",
@@ -1041,64 +1000,33 @@ export async function executeToolCall(
         break;
       }
 
-      case "place_alpaca_paper_order": {
-        const symbol = String(args.symbol || "SOL");
-        const side =
-          String(args.side || "buy").toLowerCase() === "sell" ? "sell" : "buy";
-        const amountUsd = Number(args.amount_usd || 0);
-        const status = await fetchAlpacaStatus();
-        const res = await placePaperTrade(symbol, side, amountUsd, {
-          venue: "alpaca_paper",
-          symbolOverride: symbol.toUpperCase(),
+      case "analyze_solana_token_rug_risk": {
+        const mint = String(args.mint || "").trim();
+        const analysis = await analyzeSolanaTokenRugRisk(mint);
+        dataSource = `${analysis.sources.solanaRpc} + ${analysis.sources.coingecko}`;
+        mandateStatus =
+          analysis.sizing.stance === "DO_NOT_ENTER" || analysis.sizing.whitelistBlocked
+            ? "VIOLATION"
+            : "PASS";
+        outputSummary = `${analysis.market.symbol}: Rug Score ${analysis.verdict.riskScore}/100 (${analysis.verdict.riskLevel}) · Mandate Size $${analysis.sizing.recommendedUsd}`;
+        output = analysis;
+        break;
+      }
+
+      case "get_solana_new_launches": {
+        const filter = String(args.filter || "all").toLowerCase();
+        const launches = await fetchSolanaNewLaunches();
+        const filtered = launches.items.filter((item) => {
+          if (filter === "new") return item.isNewLaunch;
+          if (filter === "boosted") return item.isBoosted;
+          return true;
         });
-        dataSource = `Alpaca Paper (${status.mode})`;
-        mandateStatus = res.executed ? "PASS" : "VIOLATION";
-        outputSummary = res.executed
-          ? `Alpaca Paper ${side.toUpperCase()} $${amountUsd} ${res.trade?.symbol}`
-          : `BLOCKED: ${res.error}`;
-        output = { deskStatus: status, ...res };
-        break;
-      }
-
-      case "get_perp_markets": {
-        const perpRes = await fetchPerpMarkets();
-        dataSource = "Jupiter Perps Paper · Live Mark & Funding";
-        outputSummary = `Fetched ${perpRes.markets.length} perp contract(s)`;
-        output = perpRes;
-        break;
-      }
-
-      case "place_perp_paper_order": {
-        const symbol = String(args.symbol || "SOL-PERP").toUpperCase();
-        const action =
-          String(args.action || "open").toLowerCase() === "close"
-            ? "close"
-            : "open";
-        const direction =
-          String(args.direction || "long").toLowerCase() === "short"
-            ? "short"
-            : "long";
-        const marginUsd = Number(args.margin_usd || 250);
-        const leverage = Math.max(1, Math.min(10, Number(args.leverage || 3)));
-        const base = symbol.replace(/-PERP$/i, "");
-        const res = await placePaperTrade(
-          base,
-          action === "open" ? "buy" : "sell",
-          marginUsd,
-          {
-            venue: "perp_sim",
-            symbolOverride: symbol.endsWith("-PERP") ? symbol : `${symbol}-PERP`,
-            direction,
-            leverage,
-            perpAction: action,
-          }
-        );
-        dataSource = "Jupiter Perps Paper Engine";
-        mandateStatus = res.executed ? "PASS" : "VIOLATION";
-        outputSummary = res.executed
-          ? `Perp ${action.toUpperCase()} ${direction.toUpperCase()} ${leverage}x ${symbol} ($${marginUsd} margin)`
-          : `BLOCKED: ${res.error}`;
-        output = res;
+        dataSource = "DexScreener Solana Profiles & Boosts";
+        outputSummary = `Fetched ${filtered.length} Solana launch/runner token(s)`;
+        output = {
+          fetchedAt: launches.fetchedAt,
+          items: filtered.slice(0, 14),
+        };
         break;
       }
 
@@ -1126,26 +1054,12 @@ export async function executeToolCall(
           String(args.side || "buy").toLowerCase() === "sell" ? "sell" : "buy";
         const amountUsd = Number(args.amount_usd || 0);
         const venueArg = args.venue ? String(args.venue) : undefined;
-        const dirArg =
-          args.direction === "short"
-            ? "short"
-            : args.direction === "long"
-              ? "long"
-              : undefined;
-        const levArg = args.leverage ? Number(args.leverage) : undefined;
         const res = await checkMandate(coinId, side, amountUsd, {
           venue:
-            venueArg === "perp_sim" ||
-            venueArg === "jupiter_sim" ||
-            venueArg === "alpaca_paper" ||
-            venueArg === "coingecko_paper"
+            venueArg === "jupiter_sim" || venueArg === "coingecko_paper"
               ? venueArg
-              : coinId.toUpperCase().includes("-PERP")
-                ? "perp_sim"
-                : undefined,
+              : undefined,
           symbolOverride: coinId.toUpperCase(),
-          direction: dirArg,
-          leverage: levArg,
         });
         dataSource = "Mandate Engine + CoinGecko API";
         mandateStatus = res.pass ? "PASS" : "VIOLATION";

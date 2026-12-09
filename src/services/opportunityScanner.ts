@@ -4,7 +4,6 @@ import {
   fetchTrendingCoins,
   normalizeCoinId,
 } from "./coingecko";
-import { fetchPerpMarkets } from "./perps";
 import { getLivePaperPortfolio, getTradesTodayCount } from "./portfolio";
 import {
   fetchSolanaWalletContext,
@@ -115,185 +114,95 @@ export async function scanAndMaybeTextFirst(options?: {
       heldPnlPct: number | null;
       signalType: ProactiveOpportunityMeta["signalType"];
       priority: number;
-      marketKind: "meme" | "perpetual" | "spot";
-      fundingRate8hPct?: number;
-      openInterestUsd?: number;
-      leverage?: number;
+      marketKind: "meme" | "spot";
     }
 
-    let candidates: ScoredCandidate[] = [];
-    let dataSource = "Data by CoinGecko API";
-
-    if (focus === "perpetual") {
-      const perpRes = await fetchPerpMarkets();
-      dataSource = perpRes.source;
-      candidates = perpRes.markets
-        .filter((m) => m.markPrice > 0)
-        .map((m) => {
-          const pos = portfolioSnap.positions.find(
-            (p) => p.coin_id === m.coinId && p.venue === "perp_sim"
-          );
-          const inWhitelist =
-            whitelistSet.has("*") || whitelistSet.has(m.coinId);
-          let signalType: ProactiveOpportunityMeta["signalType"] = "watchlist";
-          let priority = Math.abs(m.change24hPct);
-
-          if (pos && (pos.unrealized_pnl_pct >= 12 || pos.unrealized_pnl_pct <= -10)) {
-            signalType = "position_review";
-            priority = 100 + Math.abs(pos.unrealized_pnl_pct);
-          } else if (m.change24hPct <= -4.0) {
-            signalType = "pullback";
-            priority = 62 + Math.abs(m.change24hPct) + (inWhitelist ? 10 : 0);
-          } else if (
-            m.change24hPct >= 5.0 ||
-            Math.abs(m.fundingRate8hPct) >= 0.03
-          ) {
-            signalType = "momentum";
-            priority =
-              58 + Math.abs(m.change24hPct) + Math.abs(m.fundingRate8hPct) * 120;
-          } else if (inWhitelist) {
-            priority += 10;
-          }
-
-          return {
-            coinId: m.coinId,
-            symbol: m.symbol,
-            name: `${m.symbol.replace(/-PERP$/i, "")} Perpetual`,
-            price: m.markPrice,
-            change24h: m.change24hPct,
-            volume24h: Math.round(m.dayVolumeUsd),
-            isTrending: false,
-            inWhitelist,
-            heldQty: pos?.qty ?? 0,
-            heldPnlPct: pos ? Number(pos.unrealized_pnl_pct.toFixed(2)) : null,
-            signalType,
-            priority,
-            marketKind: "perpetual" as const,
-            fundingRate8hPct: m.fundingRate8hPct,
-            openInterestUsd: m.openInterestUsd,
-            leverage: 3,
-          };
-        })
-        .sort((a, b) => b.priority - a.priority);
-    } else {
-      const watchIds = Array.from(
-        new Set(
-          (focus === "meme"
+    const watchIds = Array.from(
+      new Set(
+        (focus === "meme"
+          ? [
+              ...portfolioSnap.positions.map((p) => p.coin_id),
+              ...MEME_WATCH_IDS,
+            ]
+          : focus === "spot"
             ? [
-                ...portfolioSnap.positions
-                  .filter((p) => p.venue !== "perp_sim")
-                  .map((p) => p.coin_id),
-                ...MEME_WATCH_IDS,
+                ...portfolioSnap.positions.map((p) => p.coin_id),
+                ...mandate.whitelist.map(normalizeCoinId),
+                ...SPOT_WATCH_IDS,
               ]
-            : focus === "spot"
-              ? [
-                  ...portfolioSnap.positions
-                    .filter((p) => p.venue !== "perp_sim")
-                    .map((p) => p.coin_id),
-                  ...mandate.whitelist.map(normalizeCoinId),
-                  ...SPOT_WATCH_IDS,
-                ]
-              : [
-                  ...portfolioSnap.positions.map((p) => p.coin_id),
-                  ...memory.favoriteAssets.map(normalizeCoinId),
-                  ...mandate.whitelist.map(normalizeCoinId),
-                  "solana",
-                  "jupiter-exchange-solana",
-                  "raydium",
-                  ...MEME_WATCH_IDS.slice(0, 4),
-                  "bitcoin",
-                ]
-          ).filter((id) => id && id !== "usd-coin" && id !== "tether")
-        )
-      ).slice(0, 10);
+            : [
+                ...portfolioSnap.positions.map((p) => p.coin_id),
+                ...memory.favoriteAssets.map(normalizeCoinId),
+                ...mandate.whitelist.map(normalizeCoinId),
+                "solana",
+                "jupiter-exchange-solana",
+                "raydium",
+                ...MEME_WATCH_IDS.slice(0, 4),
+              ]
+        ).filter((id) => id && id !== "usd-coin" && id !== "tether")
+      )
+    ).slice(0, 10);
 
-      const [marketsRes, trendingRes, perpRes] = await Promise.all([
-        fetchCoinMarketData(watchIds),
-        fetchTrendingCoins().catch(() => ({
-          source: "Data by CoinGecko API",
-          fetched_at: new Date().toISOString(),
-          is_stale: false,
-          coins: [],
-        })),
-        focus === "all"
-          ? fetchPerpMarkets().catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      dataSource = marketsRes.source;
+    const [marketsRes, trendingRes] = await Promise.all([
+      fetchCoinMarketData(watchIds),
+      fetchTrendingCoins().catch(() => ({
+        source: "Data by CoinGecko API",
+        fetched_at: new Date().toISOString(),
+        is_stale: false,
+        coins: [],
+      })),
+    ]);
+    const dataSource = marketsRes.source;
 
-      const trendingSet = new Set(trendingRes.coins.map((c) => c.id));
-      const memeSet = new Set(MEME_WATCH_IDS);
+    const trendingSet = new Set(trendingRes.coins.map((c) => c.id));
+    const memeSet = new Set(MEME_WATCH_IDS);
 
-      const spotCandidates: ScoredCandidate[] = marketsRes.coins
-        .filter((c) => c.price > 0)
-        .map((c) => {
-          const pos = portfolioSnap.positions.find((p) => p.coin_id === c.id);
-          const isTrending = trendingSet.has(c.id);
-          const inWhitelist = whitelistSet.has(c.id);
+    const candidates: ScoredCandidate[] = marketsRes.coins
+      .filter((c) => c.price > 0)
+      .map((c) => {
+        const pos = portfolioSnap.positions.find((p) => p.coin_id === c.id);
+        const isTrending = trendingSet.has(c.id);
+        const inWhitelist = whitelistSet.has(c.id);
 
-          let signalType: ProactiveOpportunityMeta["signalType"] = "watchlist";
-          let priority = Math.abs(c.change_24h);
+        let signalType: ProactiveOpportunityMeta["signalType"] = "watchlist";
+        let priority = Math.abs(c.change_24h);
 
-          if (pos && (pos.unrealized_pnl_pct >= 10 || pos.unrealized_pnl_pct <= -7)) {
-            signalType = "position_review";
-            priority = 100 + Math.abs(pos.unrealized_pnl_pct);
-          } else if (c.change_24h <= -4.5) {
-            signalType = "pullback";
-            priority = 60 + Math.abs(c.change_24h) + (inWhitelist ? 10 : 0);
-          } else if (
-            c.change_24h >= 5.5 ||
-            (isTrending && Math.abs(c.change_24h) >= 2.5)
-          ) {
-            signalType = "momentum";
-            priority = 55 + Math.abs(c.change_24h) + (isTrending ? 12 : 0);
-          } else if (inWhitelist) {
-            priority += 10;
-          }
+        if (pos && (pos.unrealized_pnl_pct >= 10 || pos.unrealized_pnl_pct <= -7)) {
+          signalType = "position_review";
+          priority = 100 + Math.abs(pos.unrealized_pnl_pct);
+        } else if (c.change_24h <= -4.5) {
+          signalType = "pullback";
+          priority = 60 + Math.abs(c.change_24h) + (inWhitelist ? 10 : 0);
+        } else if (
+          c.change_24h >= 5.5 ||
+          (isTrending && Math.abs(c.change_24h) >= 2.5)
+        ) {
+          signalType = "momentum";
+          priority = 55 + Math.abs(c.change_24h) + (isTrending ? 12 : 0);
+        } else if (inWhitelist) {
+          priority += 10;
+        }
 
-          return {
-            coinId: c.id,
-            symbol: c.symbol,
-            name: c.name,
-            price: c.price,
-            change24h: Number(c.change_24h.toFixed(2)),
-            volume24h: Math.round(c.volume_24h),
-            isTrending,
-            inWhitelist,
-            heldQty: pos?.qty ?? 0,
-            heldPnlPct: pos ? Number(pos.unrealized_pnl_pct.toFixed(2)) : null,
-            signalType,
-            priority,
-            marketKind:
-              focus === "meme" || memeSet.has(c.id) ? "meme" : "spot",
-          };
-        });
-
-      const perpBonus: ScoredCandidate[] = perpRes
-        ? perpRes.markets.slice(0, 3).map((m) => ({
-            coinId: m.coinId,
-            symbol: m.symbol,
-            name: `${m.symbol.replace(/-PERP$/i, "")} Perpetual`,
-            price: m.markPrice,
-            change24h: m.change24hPct,
-            volume24h: Math.round(m.dayVolumeUsd),
-            isTrending: false,
-            inWhitelist: whitelistSet.has(m.coinId),
-            heldQty: 0,
-            heldPnlPct: null,
-            signalType:
-              Math.abs(m.change24hPct) >= 5 ? "momentum" : "watchlist",
-            priority: Math.abs(m.change24hPct) + (Math.abs(m.change24hPct) >= 5 ? 52 : 0),
-            marketKind: "perpetual" as const,
-            fundingRate8hPct: m.fundingRate8hPct,
-            openInterestUsd: m.openInterestUsd,
-            leverage: 3,
-          }))
-        : [];
-
-      candidates = [...spotCandidates, ...perpBonus].sort(
-        (a, b) => b.priority - a.priority
-      );
-    }
+        return {
+          coinId: c.id,
+          symbol: c.symbol,
+          name: c.name,
+          price: c.price,
+          change24h: Number(c.change_24h.toFixed(2)),
+          volume24h: Math.round(c.volume_24h),
+          isTrending,
+          inWhitelist,
+          heldQty: pos?.qty ?? 0,
+          heldPnlPct: pos ? Number(pos.unrealized_pnl_pct.toFixed(2)) : null,
+          signalType,
+          priority,
+          marketKind:
+            focus === "meme" || memeSet.has(c.id)
+              ? ("meme" as const)
+              : ("spot" as const),
+        };
+      })
+      .sort((a, b) => b.priority - a.priority);
 
     writeScanState({ ...state, lastScanAt: now });
 
@@ -352,8 +261,6 @@ export async function scanAndMaybeTextFirst(options?: {
             symbol: p.symbol,
             qty: p.qty,
             venue: p.venue,
-            direction: p.direction,
-            leverage: p.leverage,
             unrealized_pnl_pct: p.unrealized_pnl_pct,
             pct_of_portfolio: p.pct_of_portfolio,
           })),
@@ -390,8 +297,7 @@ export async function scanAndMaybeTextFirst(options?: {
       suggestedUsd?: number;
       headline?: string;
       signalType?: ProactiveOpportunityMeta["signalType"];
-      marketKind?: "meme" | "perpetual" | "spot";
-      leverage?: number;
+      marketKind?: "meme" | "spot";
       message?: string;
     };
 
@@ -412,13 +318,8 @@ export async function scanAndMaybeTextFirst(options?: {
         Math.round(Number(parsed.suggestedUsd || 0))
       )
     );
-    const chosenKind =
-      parsed.marketKind ||
-      (focus === "perpetual" || chosenSymbol.endsWith("-PERP")
-        ? "perpetual"
-        : focus === "meme"
-          ? "meme"
-          : top.marketKind);
+    const chosenKind: "meme" | "spot" =
+      parsed.marketKind === "meme" || focus === "meme" ? "meme" : top.marketKind;
 
     const proactiveMsg: ChatMessage = {
       id: `msg_proactive_${Date.now()}`,
@@ -434,8 +335,6 @@ export async function scanAndMaybeTextFirst(options?: {
         headline: parsed.headline || `${chosenSymbol} ${top.signalType} check`,
         signalType: parsed.signalType || top.signalType,
         marketKind: chosenKind,
-        leverage:
-          chosenKind === "perpetual" ? Number(parsed.leverage || 3) : undefined,
       },
     };
 

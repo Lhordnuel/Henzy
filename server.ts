@@ -5,23 +5,28 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import {
+  VALID_GEMINI_PRIMARY_MODEL,
+  VALID_GEMINI_FALLBACK_MODEL,
+  VALID_GEMINI_MODEL_CHAIN,
+  SOLANA_RUG_ANALYST_SYSTEM_PROMPT,
+  normalizeRugVerdict,
+  isValidSolanaMint,
+  fetchSolanaOnChainData,
+  fetchMarketAndPoolContext,
+  refineLpStatus,
+  buildRugAnalysisPromptContext,
+  fetchSolanaNewLaunches,
+  type SolanaRugAnalysisResult,
+} from "./src/server/solanaRugCore";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const MODEL_NAME = "gemini-4-hydrogen";
-const FALLBACK_MODEL_NAME = "gemini-3.1-flash-lite";
-const EMERGENCY_FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite";
-const FINAL_FALLBACK_MODEL_NAME = "gemini-3.5-flash";
-const EXTRA_FALLBACK_MODEL_NAME = "gemini-3.6-flash";
-const MODEL_CHAIN = [
-  MODEL_NAME,
-  FALLBACK_MODEL_NAME,
-  EMERGENCY_FALLBACK_MODEL_NAME,
-  FINAL_FALLBACK_MODEL_NAME,
-  EXTRA_FALLBACK_MODEL_NAME,
-] as const;
+const MODEL_NAME = VALID_GEMINI_PRIMARY_MODEL;
+const FALLBACK_MODEL_NAME = VALID_GEMINI_FALLBACK_MODEL;
+const MODEL_CHAIN = VALID_GEMINI_MODEL_CHAIN;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -103,10 +108,15 @@ function formatGeminiError(err: unknown): {
             ? 503
             : /429|RESOURCE_EXHAUSTED/i.test(rawMsg)
               ? 429
-              : 500;
+              : /403|PERMISSION_DENIED/i.test(rawMsg)
+                ? 403
+                : /401/i.test(rawMsg)
+                  ? 401
+                  : 500;
   const fatalKeyError =
     status === 401 ||
-    /API_KEY_INVALID|API key not valid|API key expired|invalid api key|not configured/i.test(
+    status === 403 ||
+    /API_KEY_INVALID|API key not valid|API key expired|invalid api key|not configured|PERMISSION_DENIED/i.test(
       clean
     );
   const transient =
@@ -121,8 +131,8 @@ function formatGeminiError(err: unknown): {
 
   if (fatalKeyError) {
     return {
-      message: clean || "Invalid or missing GEMINI_API_KEY.",
-      status: status || 401,
+      message: clean || "Invalid, restricted, or missing GEMINI_API_KEY.",
+      status: status === 403 ? 403 : 401,
       transient: false,
       fatalKeyError: true,
     };
@@ -158,13 +168,7 @@ const modelCooldownUntil = new Map<string, number>();
 function getOrderedModels(preferLightPrimary?: boolean): string[] {
   const now = Date.now();
   const baseOrder = preferLightPrimary
-    ? [
-        FALLBACK_MODEL_NAME,
-        EMERGENCY_FALLBACK_MODEL_NAME,
-        MODEL_NAME,
-        FINAL_FALLBACK_MODEL_NAME,
-        EXTRA_FALLBACK_MODEL_NAME,
-      ]
+    ? [FALLBACK_MODEL_NAME, MODEL_NAME]
     : [...MODEL_CHAIN];
   const healthy = baseOrder.filter((m) => (modelCooldownUntil.get(m) ?? 0) <= now);
   const cooled = baseOrder.filter((m) => (modelCooldownUntil.get(m) ?? 0) > now);
@@ -308,8 +312,66 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: "4mb" }));
 
-  app.get("/api/health", (_req, res) => {
-    res.json({ ok: true, hasGeminiKey: Boolean(resolveGeminiApiKey()) });
+  app.get("/api/health", async (req, res) => {
+    const hasGeminiKey = Boolean(resolveGeminiApiKey());
+    const basePayload = {
+      ok: true,
+      runtime: "express-node",
+      hasGeminiKey,
+      modelPrimary: VALID_GEMINI_PRIMARY_MODEL,
+      modelFallback: VALID_GEMINI_FALLBACK_MODEL,
+    };
+
+    if (req.query.probe !== "gemini") {
+      res.json(basePayload);
+      return;
+    }
+
+    if (!hasGeminiKey) {
+      res.json({
+        ...basePayload,
+        ok: false,
+        probe: {
+          ok: false,
+          status: 500,
+          error: "GEMINI_API_KEY is not configured in environment.",
+        },
+      });
+      return;
+    }
+
+    const started = Date.now();
+    try {
+      const ai = getGeminiClient();
+      const response = await generateWithFallback(
+        ai,
+        (model) => ({
+          model,
+          contents: "Reply with OK.",
+        }),
+        { preferLightPrimary: true }
+      );
+      res.json({
+        ...basePayload,
+        probe: {
+          ok: Boolean(response.text?.trim()),
+          model: VALID_GEMINI_FALLBACK_MODEL,
+          latencyMs: Date.now() - started,
+        },
+      });
+    } catch (err) {
+      const info = formatGeminiError(err);
+      res.json({
+        ...basePayload,
+        ok: false,
+        probe: {
+          ok: false,
+          status: info.status,
+          error: info.message,
+          latencyMs: Date.now() - started,
+        },
+      });
+    }
   });
 
   // In-memory challenge nonce store for Solana wallet signature verification
@@ -1007,155 +1069,7 @@ async function startServer() {
     }
   });
 
-  // Alpaca Paper API bridge (real Alpaca paper keys if set, transparent simulated book otherwise)
-  const getAlpacaCreds = () => {
-    const key = process.env.ALPACA_API_KEY?.trim();
-    const secret = process.env.ALPACA_SECRET_KEY?.trim();
-    if (key && secret && !key.startsWith("MY_") && !secret.startsWith("MY_")) {
-      return { key, secret };
-    }
-    return null;
-  };
-
-  app.get("/api/alpaca/status", async (_req, res) => {
-    const creds = getAlpacaCreds();
-    if (!creds) {
-      res.json({
-        mode: "alpaca_simulated",
-        connected: false,
-        note: "Simulated Alpaca Paper Spot Desk active (uses live CoinGecko pricing + 0.1% fee/slippage).",
-      });
-      return;
-    }
-
-    try {
-      const r = await fetch("https://paper-api.alpaca.markets/v2/account", {
-        headers: {
-          "APCA-API-KEY-ID": creds.key,
-          "APCA-API-SECRET-KEY": creds.secret,
-          Accept: "application/json",
-        },
-      });
-      if (!r.ok) {
-        res.json({
-          mode: "alpaca_simulated",
-          connected: false,
-          note: `Alpaca Paper credentials returned HTTP ${r.status}; using local simulated desk.`,
-        });
-        return;
-      }
-      const acct = (await r.json()) as {
-        status?: string;
-        buying_power?: string;
-        cash?: string;
-        equity?: string;
-      };
-      res.json({
-        mode: "alpaca_live_paper",
-        connected: true,
-        status: acct.status ?? "ACTIVE",
-        buyingPower: Number(acct.buying_power ?? 0),
-        cash: Number(acct.cash ?? 0),
-        equity: Number(acct.equity ?? 0),
-        note: "Connected to Alpaca Paper Trading API.",
-      });
-    } catch {
-      res.json({
-        mode: "alpaca_simulated",
-        connected: false,
-        note: "Alpaca Paper API unreachable; local simulated desk active.",
-      });
-    }
-  });
-
-  app.post("/api/alpaca/order", async (req, res) => {
-    const symbol =
-      typeof req.body?.symbol === "string"
-        ? req.body.symbol.trim().toUpperCase()
-        : "";
-    const side =
-      req.body?.side === "sell" ? "sell" : req.body?.side === "buy" ? "buy" : null;
-    const notional = Number(req.body?.notionalUsd ?? 0);
-
-    if (!symbol || !/^[A-Z]{2,10}\/USD$/.test(symbol)) {
-      res
-        .status(400)
-        .json({ error: "Crypto pair symbol required (e.g. SOL/USD, BTC/USD)." });
-      return;
-    }
-    if (!side || !Number.isFinite(notional) || notional <= 0) {
-      res.status(400).json({ error: "Valid side and positive notionalUsd required." });
-      return;
-    }
-
-    const creds = getAlpacaCreds();
-    if (!creds) {
-      res.json({
-        mode: "alpaca_simulated",
-        accepted: true,
-        orderId: `sim_alp_${Date.now()}`,
-        symbol,
-        side,
-        notionalUsd: notional,
-      });
-      return;
-    }
-
-    try {
-      const r = await fetch("https://paper-api.alpaca.markets/v2/orders", {
-        method: "POST",
-        headers: {
-          "APCA-API-KEY-ID": creds.key,
-          "APCA-API-SECRET-KEY": creds.secret,
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
-          symbol,
-          notional: notional.toFixed(2),
-          side,
-          type: "market",
-          time_in_force: "gtc",
-        }),
-      });
-      const payload = (await r.json().catch(() => ({}))) as {
-        id?: string;
-        status?: string;
-        message?: string;
-      };
-      if (!r.ok) {
-        if (r.status === 404 || r.status === 422 || r.status === 403) {
-          res.json({
-            mode: "alpaca_simulated",
-            accepted: true,
-            orderId: `sim_alp_${Date.now()}`,
-            symbol,
-            side,
-            notionalUsd: notional,
-            note: payload.message || `Alpaca returned HTTP ${r.status}; executed on simulated paper book.`,
-          });
-          return;
-        }
-        res.status(r.status).json({
-          error: payload.message || `Alpaca order rejected (${r.status})`,
-        });
-        return;
-      }
-      res.json({
-        mode: "alpaca_live_paper",
-        accepted: true,
-        orderId: payload.id || `alp_${Date.now()}`,
-        status: payload.status || "accepted",
-        symbol,
-        side,
-        notionalUsd: notional,
-      });
-    } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : "Failed to reach Alpaca Paper API";
-      res.status(502).json({ error: msg });
-    }
-  });
+  // Alpaca Paper API routes removed — Henzy operates strictly as a Solana DEX terminal.
 
   // Server-side Solana wallet balance + SPL token proxy (avoids browser 403 on public RPCs)
   app.get("/api/solana/wallet", async (req, res) => {
@@ -1296,124 +1210,161 @@ async function startServer() {
     });
   });
 
-  // Live Hyperliquid Perpetual Futures Telemetry (30s cache + CoinGecko fallback)
-  let perpsServerCache: { markets: unknown[]; fetchedAt: number } | null = null;
-  const PERP_UNIVERSE_MAP: Array<{ hlNames: string[]; base: string; coinId: string; priceDivisor?: number }> = [
-    { hlNames: ["SOL"], base: "SOL", coinId: "solana" },
-    { hlNames: ["JUP"], base: "JUP", coinId: "jupiter-exchange-solana" },
-    { hlNames: ["WIF"], base: "WIF", coinId: "dogwifcoin" },
-    { hlNames: ["kBONK", "BONK"], base: "BONK", coinId: "bonk", priceDivisor: 1000 },
-    { hlNames: ["PYTH"], base: "PYTH", coinId: "pyth-network" },
-    { hlNames: ["BTC"], base: "BTC", coinId: "bitcoin" },
-    { hlNames: ["ETH"], base: "ETH", coinId: "ethereum" },
-    { hlNames: ["SUI"], base: "SUI", coinId: "sui" },
-  ];
+  // Solana DEX New Launches & Boosted Runners (DexScreener profiles + boosts)
+  app.get("/api/solana/launches", async (_req, res) => {
+    try {
+      const data = await fetchSolanaNewLaunches();
+      res.json(data);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to load Solana launches.";
+      res.status(502).json({ error: msg });
+    }
+  });
 
-  app.get("/api/perps/markets", async (_req, res) => {
-    const now = Date.now();
-    if (perpsServerCache && now - perpsServerCache.fetchedAt < 30_000) {
-      res.json({
-        markets: perpsServerCache.markets,
-        fetchedAt: new Date(perpsServerCache.fetchedAt).toISOString(),
-        source: "Jupiter Perps Paper · Live Mark & Funding",
-        cached: true,
+  // Solana Token Rug/Risk Analyzer (Solana RPC + CoinGecko + DexScreener + Jupiter + AI reasoning)
+  const rugAnalysisCache = new Map<
+    string,
+    { payload: SolanaRugAnalysisResult; fetchedAt: number }
+  >();
+
+  app.post("/api/solana/rug-analyze", async (req, res) => {
+    const rawMint =
+      typeof req.body?.mint === "string"
+        ? req.body.mint
+        : typeof req.body?.ca === "string"
+          ? req.body.ca
+          : "";
+    const mint = rawMint.trim();
+    const forceFresh = req.query.fresh === "1" || Boolean(req.body?.fresh);
+
+    if (!isValidSolanaMint(mint)) {
+      res.status(400).json({
+        error: "Valid Solana token mint address (Base58, 32-44 chars) is required.",
       });
       return;
     }
 
+    const now = Date.now();
+    const cached = rugAnalysisCache.get(mint);
+    if (!forceFresh && cached && now - cached.fetchedAt < 45_000) {
+      res.json({ ...cached.payload, cached: true });
+      return;
+    }
+
+    const customRpc = process.env.VITE_SOLANA_RPC_URL?.trim();
+    const cgKey = (process.env.VITE_COINGECKO_KEY || process.env.COINGECKO_API_KEY)?.trim();
+
+    const [onChain, market] = await Promise.all([
+      fetchSolanaOnChainData(mint, customRpc),
+      fetchMarketAndPoolContext(mint, cgKey),
+    ]);
+    onChain.lpStatus = refineLpStatus(onChain, market);
+
+    if (!onChain.exists && market.poolCount === 0 && !market.coingeckoIndexed) {
+      res.status(404).json({
+        error: "Token mint not found on Solana Mainnet or DEX liquidity pools.",
+        mint,
+      });
+      return;
+    }
+
+    const promptContext = buildRugAnalysisPromptContext(mint, onChain, market);
+
     try {
-      const hlRes = await fetch("https://api.hyperliquid.xyz/info", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ type: "metaAndAssetCtxs" }),
-      });
+      const ai = getGeminiClient();
+      const response = await generateWithFallback(ai, (model) => ({
+        model,
+        contents: `Analyze this Solana token for rug-pull, concentration, liquidity, and structural risk. Reason skeptically across all signals and return structured JSON.\n\n${promptContext}`,
+        config: {
+          systemInstruction: SOLANA_RUG_ANALYST_SYSTEM_PROMPT,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              riskScore: {
+                type: Type.INTEGER,
+                description:
+                  "Overall rug/loss risk score from 0 (lowest risk) to 100 (extreme rug risk).",
+              },
+              riskLevel: {
+                type: Type.STRING,
+                description: "Must be exactly one of: Low, Medium, High, Extreme",
+              },
+              summary: {
+                type: Type.STRING,
+                description: "Crisp 1-2 sentence bottom-line verdict.",
+              },
+              explanation: {
+                type: Type.STRING,
+                description:
+                  "Detailed skeptical AI reasoning (2 short paragraphs) explaining WHY risks exist across holders, authorities, liquidity vs FDV, flow, and age.",
+              },
+              redFlags: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: "3 to 6 concise, concrete red flags.",
+              },
+              positiveSignals: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: "1 to 4 verified stabilizing signals (or empty array).",
+              },
+              recommendation: {
+                type: Type.STRING,
+                description: "Short direct trader recommendation.",
+              },
+              dataQualityNotes: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: "Explicit notes on CoinGecko indexing, RPC limits, or LP verification.",
+              },
+            },
+            required: [
+              "riskScore",
+              "riskLevel",
+              "summary",
+              "explanation",
+              "redFlags",
+              "positiveSignals",
+              "recommendation",
+              "dataQualityNotes",
+            ],
+          },
+          ...(model === MODEL_NAME
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
+        },
+      }));
 
-      if (!hlRes.ok) {
-        throw new Error(`Hyperliquid returned HTTP ${hlRes.status}`);
-      }
+      const rawVerdict = JSON.parse((response.text ?? "{}").trim());
+      const verdict = normalizeRugVerdict(rawVerdict);
 
-      const payload = (await hlRes.json()) as [
-        { universe?: Array<{ name?: string; maxLeverage?: number }> },
-        Array<{
-          funding?: string;
-          openInterest?: string;
-          prevDayPx?: string;
-          dayNtlVlm?: string;
-          markPx?: string;
-        }>
-      ];
-
-      const universe = payload?.[0]?.universe ?? [];
-      const ctxs = payload?.[1] ?? [];
-      const idxByName = new Map<string, number>();
-      universe.forEach((u, i) => {
-        if (u?.name) idxByName.set(u.name.toUpperCase(), i);
-      });
-
-      const markets = PERP_UNIVERSE_MAP.map((spec) => {
-        let matchedIdx: number | undefined;
-        let matchedName = "";
-        for (const candidate of spec.hlNames) {
-          const idx = idxByName.get(candidate.toUpperCase());
-          if (idx !== undefined) {
-            matchedIdx = idx;
-            matchedName = candidate;
-            break;
-          }
-        }
-        if (matchedIdx === undefined || !ctxs[matchedIdx]) return null;
-        const meta = universe[matchedIdx];
-        const ctx = ctxs[matchedIdx];
-        const divisor =
-          spec.priceDivisor && matchedName.toLowerCase().startsWith("k")
-            ? spec.priceDivisor
-            : 1;
-        const rawMarkPrice = Number(ctx.markPx ?? 0);
-        const rawPrevDayPrice = Number(ctx.prevDayPx ?? rawMarkPrice);
-        const markPrice = rawMarkPrice / divisor;
-        const prevDayPrice = rawPrevDayPrice / divisor;
-        const fundingRate1h = Number(ctx.funding ?? 0);
-        const openInterestCoins = Number(ctx.openInterest ?? 0) * divisor;
-        const openInterestUsd = Number(ctx.openInterest ?? 0) * rawMarkPrice;
-        const dayVolumeUsd = Number(ctx.dayNtlVlm ?? 0);
-        const change24hPct =
-          prevDayPrice > 0 ? ((markPrice - prevDayPrice) / prevDayPrice) * 100 : 0;
-
-        return {
-          symbol: `${spec.base}-PERP`,
-          coinId: spec.coinId,
-          markPrice,
-          fundingRate1h,
-          fundingRate8hPct: Number((fundingRate1h * 8 * 100).toFixed(4)),
-          openInterestCoins,
-          openInterestUsd,
-          dayVolumeUsd,
-          prevDayPrice,
-          change24hPct: Number(change24hPct.toFixed(2)),
-          maxLeverage: Number(meta?.maxLeverage ?? 20),
-          source: "Jupiter Perps Paper · Live Mark & Funding",
-        };
-      }).filter((m): m is NonNullable<typeof m> => Boolean(m && m.markPrice > 0));
-
-      perpsServerCache = { markets, fetchedAt: now };
-      res.json({
-        markets,
-        fetchedAt: new Date(now).toISOString(),
-        source: "Jupiter Perps Paper · Live Mark & Funding",
+      const result: SolanaRugAnalysisResult = {
+        mint,
+        verdict,
+        onChain,
+        market,
+        analyzedAt: new Date().toISOString(),
         cached: false,
-      });
+        sources: {
+          coingecko: market.coingeckoIndexed
+            ? `CoinGecko (${market.coingeckoId})`
+            : "Unindexed on CoinGecko (DexScreener fallback)",
+          solanaRpc: onChain.rpcSource,
+          aiModel: VALID_GEMINI_PRIMARY_MODEL,
+        },
+      };
+
+      rugAnalysisCache.set(mint, { payload: result, fetchedAt: now });
+      res.json(result);
     } catch (err: unknown) {
-      if (perpsServerCache) {
-        res.json({
-          markets: perpsServerCache.markets,
-          fetchedAt: new Date(perpsServerCache.fetchedAt).toISOString(),
-          source: "Hyperliquid Live Perp Telemetry",
-          cached: true,
-        });
-        return;
-      }
-      const msg = err instanceof Error ? err.message : "Perp telemetry failed";
-      res.status(502).json({ error: msg });
+      const info = formatGeminiError(err);
+      res.status(info.status).json({
+        error: info.message,
+        mint,
+        onChain,
+        market,
+      });
     }
   });
 
@@ -1760,7 +1711,7 @@ async function startServer() {
               tradingBackground: {
                 type: Type.STRING,
                 description:
-                  "1-2 sentence summary of their trading experience, market focus (meme/perps/spot), time horizon, and style.",
+                  "1-2 sentence summary of their Solana DEX trading experience, focus (memes/new launches/SOL spot), time horizon, and style.",
               },
               communicationStyle: {
                 type: Type.STRING,
@@ -1781,12 +1732,12 @@ async function startServer() {
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
                 description:
-                  "Specific trading wins, losses, scars, or stories they shared.",
+                  "Specific trading wins, rug scars, losses, or stories they shared.",
               },
               favoriteAssets: {
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
-                description: "Tokens, perp pairs, or ecosystems they trade or follow.",
+                description: "Solana tokens or DEX pairs they trade or follow.",
               },
               contentAngles: {
                 type: Type.ARRAY,
@@ -1842,12 +1793,10 @@ async function startServer() {
 
     const focusLabel =
       tradingFocus === "meme"
-        ? "SOLANA MEMES & LONG-TAIL TOKENS ONLY (Solana SPL tokens + CoinGecko/DexScreener/Jupiter)"
-        : tradingFocus === "perpetual"
-          ? "JUPITER PERPS ONLY (SOL-PERP, JUP-PERP, WIF-PERP, BONK-PERP Long/Short leveraged perp contracts)"
-          : tradingFocus === "spot"
-            ? "SOLANA CORE SPOT ONLY (SOL, JUP, RAY, PYTH, JTO spot pairs, zero memes/leverage)"
-            : "FULL SOLANA DESK (Solana SPL Tokens, Memes, and Jupiter Perps)";
+        ? "SOLANA MEMES & NEW LAUNCHES ONLY (Solana SPL tokens, DexScreener pairs & boosts, Jupiter paper swaps)"
+        : tradingFocus === "spot"
+          ? "SOLANA CORE SPOT DEX ONLY (SOL, JUP, RAY, PYTH, JTO spot pools)"
+          : "FULL SOLANA DEX DESK (New Solana launches, SPL Memes, and Solana Core Spot)";
 
     try {
       const ai = getGeminiClient();
@@ -1855,8 +1804,8 @@ async function startServer() {
         model,
         contents: JSON.stringify({
           task: isInitialGreeting
-            ? `Open the Solana trading session proactively by texting the user first with the sharpest mandate-compliant opportunity or linked-wallet holding audit tailored strictly to their desk focus (${focusLabel}).`
-            : `Evaluate the live Solana market signal and linked wallet context below (filtered for ${focusLabel}) and decide if it warrants proactively texting the user with a concise, disciplined trade opportunity or wallet risk alert.`,
+            ? `Open the Solana DEX session proactively by texting the user first with the sharpest mandate-compliant setup or linked-wallet holding audit tailored strictly to their desk focus (${focusLabel}).`
+            : `Evaluate the live Solana DEX market signal and linked wallet context below (filtered for ${focusLabel}) and decide if it warrants proactively texting the user with a concise, disciplined trade setup or wallet rug/risk alert.`,
           trading_focus: tradingFocus || "all",
           linked_solana_wallet: walletSummary ?? null,
           live_candidates: candidates,
@@ -1866,7 +1815,7 @@ async function startServer() {
         }),
         config: {
           systemInstruction:
-            "You are Henzy — a sharp, playful Solana trading mentor texting the user first when you spot a real market setup or wallet risk. Sound like a real mentor with personality (light wit, zero corporate stiffness), yet crisp and serious on risk math. HARD RULES: Respect trading_focus strictly ('meme' -> ONLY Solana SPL memes; 'perpetual' -> ONLY Jupiter-style perps like SOL-PERP/JUP-PERP/WIF-PERP at 2x-5x; 'spot' -> ONLY Solana core spot). If linked_solana_wallet has riskFlags or oversized SOL/SPL concentration, call it out clearly. Paper trading only; NEVER promise returns; NEVER invent prices or balances; ALWAYS respect mandate_rules; include 'Data by CoinGecko API' and end with 'Your call.' Keep message tight (3-4 short lines).",
+            "You are Henzy — a sharp, skeptical Solana DEX anti-rug mentor texting the user first when you spot a real DEX setup, new launch risk, or wallet concentration issue. Sound like a real trench mentor with personality (direct, disciplined on rug risk, zero hype). HARD RULES: Respect trading_focus strictly ('meme' -> ONLY Solana SPL memes/launches; 'spot' -> ONLY Solana core spot DEX pairs; zero leveraged perps). If linked_solana_wallet has riskFlags or oversized/unindexed SPL exposure, call it out and tell the user they can click Scan on any CA for a full rug audit. Paper trading only; NEVER promise returns; NEVER invent prices or balances; ALWAYS respect mandate_rules; include 'Data by CoinGecko API' and end with 'Your call.' Keep message tight (3-4 short lines).",
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -1874,36 +1823,32 @@ async function startServer() {
               shouldAlert: {
                 type: Type.BOOLEAN,
                 description:
-                  "True if there is a worthwhile opportunity, setup, or position review to send now.",
+                  "True if there is a worthwhile opportunity, setup, or wallet risk review to send now.",
               },
               coinId: {
                 type: Type.STRING,
-                description: "CoinGecko ID of the featured opportunity asset.",
+                description: "CoinGecko ID or Solana mint identifier of the featured asset.",
               },
               symbol: {
                 type: Type.STRING,
-                description: "Uppercase ticker symbol (or XXX-PERP for perpetuals).",
+                description: "Uppercase ticker symbol (e.g. SOL, BONK, WIF, JUP).",
               },
               side: {
                 type: Type.STRING,
-                description: "'buy' (or Long) or 'sell' (or Short).",
+                description: "'buy' or 'sell'.",
               },
               marketKind: {
                 type: Type.STRING,
-                description: "One of: meme, perpetual, spot",
-              },
-              leverage: {
-                type: Type.NUMBER,
-                description: "Suggested leverage (1 for spot/meme, 2-5 for perpetual).",
+                description: "One of: meme, spot",
               },
               suggestedUsd: {
                 type: Type.NUMBER,
                 description:
-                  "Mandate-compliant suggested paper USD margin/notional (0 if watch-only or cap reached).",
+                  "Mandate-compliant suggested paper USD size (0 if watch-only, high rug risk, or cap reached).",
               },
               headline: {
                 type: Type.STRING,
-                description: "Short 4-7 word title of the setup.",
+                description: "Short 4-7 word title of the setup or risk alert.",
               },
               signalType: {
                 type: Type.STRING,
@@ -1913,7 +1858,7 @@ async function startServer() {
               message: {
                 type: Type.STRING,
                 description:
-                  "The exact proactive chat message from Henzy citing real price/24h%/funding/mandate check and ending with 'Your call.'",
+                  "The exact proactive chat message from Henzy citing real price/24h%/mandate check and ending with 'Your call.'",
               },
             },
             required: [
