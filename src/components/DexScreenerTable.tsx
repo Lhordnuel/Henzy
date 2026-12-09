@@ -598,6 +598,22 @@ export function DexScreenerTable({
                 Retry Live Feed
               </button>
             </div>
+          ) : launches.length === 0 ? (
+            <div className="p-8 max-w-md mx-auto text-center space-y-3">
+              <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                No live Solana pairs loaded yet
+              </div>
+              <p className="text-xs text-slate-500 dark:text-[#8E8E98]">
+                Upstream DexScreener and pool feeds returned an empty batch. Retry to fetch the latest pairs.
+              </p>
+              <button
+                type="button"
+                onClick={() => void loadLaunches()}
+                className="min-h-[34px] px-3.5 rounded-lg bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black text-xs font-semibold"
+              >
+                Retry Live Feed
+              </button>
+            </div>
           ) : visibleLaunches.length === 0 ? (
             <div className="p-8 max-w-md mx-auto text-center space-y-3">
               <div className="text-sm font-semibold text-slate-900 dark:text-white">

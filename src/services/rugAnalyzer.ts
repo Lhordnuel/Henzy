@@ -162,7 +162,7 @@ export async function analyzeSolanaTokenRugRisk(
   const ct = res.headers.get("content-type") || "";
   if (!ct.includes("application/json")) {
     throw new Error(
-      `API endpoint returned non-JSON (${res.status}). Check Cloudflare Pages Functions deployment.`
+      `API endpoint returned non-JSON (${res.status}). Check Cloudflare Worker / Pages deployment.`
     );
   }
 
@@ -212,24 +212,195 @@ export async function analyzeSolanaTokenRugRisk(
   return full;
 }
 
+async function fetchLaunchesDirectFromDexScreener(): Promise<SolanaLaunchItem[]> {
+  interface ClientProfileOrBoost {
+    chainId?: string;
+    tokenAddress?: string;
+    icon?: string;
+    url?: string;
+    totalAmount?: number;
+    amount?: number;
+  }
+  interface ClientDexPair {
+    chainId?: string;
+    dexId?: string;
+    pairAddress?: string;
+    url?: string;
+    baseToken?: { address?: string; symbol?: string; name?: string };
+    priceUsd?: string;
+    liquidity?: { usd?: number };
+    fdv?: number;
+    marketCap?: number;
+    volume?: { h24?: number; h1?: number };
+    priceChange?: { m5?: number; h1?: number; h6?: number; h24?: number };
+    txns?: {
+      m5?: { buys?: number; sells?: number };
+      h1?: { buys?: number; sells?: number };
+      h24?: { buys?: number; sells?: number };
+    };
+    pairCreatedAt?: number;
+    info?: { imageUrl?: string };
+  }
+
+  const [profilesRes, boostsRes] = await Promise.all([
+    fetch("https://api.dexscreener.com/token-profiles/latest/v1").catch(() => null),
+    fetch("https://api.dexscreener.com/token-boosts/latest/v1").catch(() => null),
+  ]);
+
+  const profiles =
+    profilesRes && profilesRes.ok
+      ? ((await profilesRes.json().catch(() => [])) as ClientProfileOrBoost[])
+      : [];
+  const boosts =
+    boostsRes && boostsRes.ok
+      ? ((await boostsRes.json().catch(() => [])) as ClientProfileOrBoost[])
+      : [];
+
+  const metaByMint = new Map<
+    string,
+    { boostsCount: number; isBoosted: boolean; isProfile: boolean; icon?: string; url?: string }
+  >();
+
+  for (const [list, kind] of [
+    [profiles, "profile"],
+    [boosts, "boost"],
+  ] as const) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (entry.chainId !== "solana" || !entry.tokenAddress) continue;
+      if (!isValidSolanaMintFormat(entry.tokenAddress)) continue;
+      const prev = metaByMint.get(entry.tokenAddress) ?? {
+        boostsCount: 0,
+        isBoosted: false,
+        isProfile: false,
+      };
+      if (kind === "profile") prev.isProfile = true;
+      if (kind === "boost") {
+        prev.isBoosted = true;
+        prev.boostsCount = Math.max(
+          prev.boostsCount,
+          Number(entry.totalAmount ?? entry.amount ?? 1)
+        );
+      }
+      if (!prev.icon && entry.icon) prev.icon = entry.icon;
+      if (!prev.url && entry.url) prev.url = entry.url;
+      metaByMint.set(entry.tokenAddress, prev);
+    }
+  }
+
+  const mints = Array.from(metaByMint.keys()).slice(0, 25);
+  let pairs: ClientDexPair[] = [];
+  if (mints.length > 0) {
+    const batchRes = await fetch(
+      `https://api.dexscreener.com/tokens/v1/solana/${mints.join(",")}`
+    ).catch(() => null);
+    if (batchRes && batchRes.ok) {
+      const payload = await batchRes.json().catch(() => null);
+      pairs = Array.isArray(payload)
+        ? (payload as ClientDexPair[])
+        : Array.isArray((payload as { pairs?: ClientDexPair[] } | null)?.pairs)
+          ? (payload as { pairs: ClientDexPair[] }).pairs
+          : [];
+    }
+  }
+
+  const now = Date.now();
+  const bestByMint = new Map<string, ClientDexPair>();
+  for (const p of pairs) {
+    if (p.chainId !== "solana" || !p.baseToken?.address) continue;
+    const mint = p.baseToken.address;
+    const prev = bestByMint.get(mint);
+    if (!prev || Number(p.liquidity?.usd ?? 0) > Number(prev.liquidity?.usd ?? -1)) {
+      bestByMint.set(mint, p);
+    }
+  }
+
+  const items: SolanaLaunchItem[] = [];
+  for (const [mint, pair] of bestByMint.entries()) {
+    if (Number(pair.priceUsd || 0) <= 0) continue;
+    const meta = metaByMint.get(mint);
+    const pairAgeHours = pair.pairCreatedAt
+      ? Number(Math.max(0, (now - pair.pairCreatedAt) / 3_600_000).toFixed(1))
+      : null;
+    items.push({
+      mint,
+      symbol: (pair.baseToken?.symbol || mint.slice(0, 4)).toUpperCase(),
+      name: pair.baseToken?.name || pair.baseToken?.symbol || mint.slice(0, 6),
+      dexId: pair.dexId || "solana-dex",
+      pairAddress: pair.pairAddress || "",
+      priceUsd: Number(pair.priceUsd || 0),
+      liquidityUsd: Number(pair.liquidity?.usd ?? 0),
+      fdvUsd: Number(pair.fdv ?? 0),
+      marketCapUsd: Number(pair.marketCap ?? pair.fdv ?? 0),
+      volume24hUsd: Number(pair.volume?.h24 ?? 0),
+      volume1hUsd: Number(pair.volume?.h1 ?? 0),
+      priceChange5m: Number(pair.priceChange?.m5 ?? 0),
+      priceChange1h: Number(pair.priceChange?.h1 ?? 0),
+      priceChange6h: Number(pair.priceChange?.h6 ?? 0),
+      priceChange24h: Number(pair.priceChange?.h24 ?? 0),
+      txns5m: {
+        buys: Number(pair.txns?.m5?.buys ?? 0),
+        sells: Number(pair.txns?.m5?.sells ?? 0),
+      },
+      txns1h: {
+        buys: Number(pair.txns?.h1?.buys ?? 0),
+        sells: Number(pair.txns?.h1?.sells ?? 0),
+      },
+      txns24h: {
+        buys: Number(pair.txns?.h24?.buys ?? 0),
+        sells: Number(pair.txns?.h24?.sells ?? 0),
+      },
+      pairAgeHours,
+      pairCreatedAt: pair.pairCreatedAt ?? null,
+      boostsCount: meta?.boostsCount ?? 0,
+      isNewLaunch: pairAgeHours !== null ? pairAgeHours <= 48 : Boolean(meta?.isProfile),
+      isBoosted: Boolean(meta?.isBoosted),
+      iconUrl: pair.info?.imageUrl || meta?.icon,
+      dexUrl: pair.url || meta?.url,
+    });
+  }
+
+  return items.sort((a, b) => b.volume24hUsd - a.volume24hUsd);
+}
+
 export async function fetchSolanaNewLaunches(): Promise<{
   items: SolanaLaunchItem[];
   fetchedAt: string;
   cached: boolean;
 }> {
-  const res = await fetch("/api/solana/launches");
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(
-      (err as { error?: string }).error ||
-        `Failed to fetch Solana launches (${res.status}).`
-    );
+  try {
+    const res = await fetch("/api/solana/launches");
+    const ct = res.headers.get("content-type") || "";
+    if (res.ok && ct.includes("application/json")) {
+      const payload = (await res.json()) as {
+        items?: SolanaLaunchItem[];
+        fetchedAt?: string;
+        cached?: boolean;
+      };
+      if (Array.isArray(payload.items) && payload.items.length > 0) {
+        return {
+          items: payload.items,
+          fetchedAt: payload.fetchedAt || new Date().toISOString(),
+          cached: Boolean(payload.cached),
+        };
+      }
+    }
+  } catch {
+    // Fall through to direct browser DexScreener fallback
   }
-  return (await res.json()) as {
-    items: SolanaLaunchItem[];
-    fetchedAt: string;
-    cached: boolean;
-  };
+
+  const directItems = await fetchLaunchesDirectFromDexScreener();
+  if (directItems.length > 0) {
+    return {
+      items: directItems,
+      fetchedAt: new Date().toISOString(),
+      cached: false,
+    };
+  }
+
+  throw new Error(
+    "Unable to load live Solana DEX pairs from /api/solana/launches or DexScreener."
+  );
 }
 
 export async function fetchGeminiHealth(

@@ -210,7 +210,7 @@ async function runSingleStreamPass(
         const healthCt = healthRes?.headers.get("content-type") || "";
         if (!healthRes || !healthRes.ok || !healthCt.includes("application/json")) {
           throw new Error(
-            "API endpoint returned 405 (Method Not Allowed) because this deployment is serving static files only without Cloudflare Pages Functions. Redeploy as Cloudflare Pages with build output 'dist' and root /functions enabled, and set GEMINI_API_KEY in Pages → Settings → Variables and Secrets."
+            "API endpoint returned 405 (Method Not Allowed) because this deployment is serving static files only without the Cloudflare Worker backend. Redeploy with wrangler.jsonc (main: ./src/worker.ts) and add GEMINI_API_KEY under Settings → Variables and Secrets."
           );
         }
       }
@@ -224,12 +224,12 @@ async function runSingleStreamPass(
         .catch(() => null) as { hasGeminiKey?: boolean } | null;
       if (!health) {
         throw new Error(
-          "API routes (/api/gemini/stream) are not reachable on this deployment. If deploying on Cloudflare, deploy as Cloudflare Pages with Build Output 'dist' so /functions/api runs."
+          "API routes (/api/gemini/stream) are not reachable on this deployment. Check that src/worker.ts is deployed via wrangler.jsonc."
         );
       }
       if (health.hasGeminiKey === false) {
         throw new Error(
-          "GEMINI_API_KEY is missing on the server. Add GEMINI_API_KEY in Cloudflare Pages → Settings → Variables and Secrets (Production) and redeploy."
+          "GEMINI_API_KEY is missing on the server. Add GEMINI_API_KEY in Cloudflare → Settings → Variables and Secrets (or via `npx wrangler secret put GEMINI_API_KEY`) and redeploy."
         );
       }
       throw new Error(
