@@ -897,13 +897,120 @@ export function normalizeRugVerdict(raw: Partial<RugAiVerdict>): RugAiVerdict {
 
 let launchesCache: { items: SolanaLaunchItem[]; fetchedAt: number } | null = null;
 
-export async function fetchSolanaNewLaunches(): Promise<{
+interface GtPoolPayload {
+  data?: Array<{
+    attributes?: {
+      address?: string;
+      name?: string;
+      pool_created_at?: string;
+      base_token_price_usd?: string;
+      reserve_in_usd?: string;
+      fdv_usd?: string;
+      market_cap_usd?: string;
+      volume_usd?: { h1?: string; h24?: string };
+      price_change_percentage?: { m5?: string; h1?: string; h6?: string; h24?: string };
+      transactions?: {
+        m5?: { buys?: number; sells?: number };
+        h1?: { buys?: number; sells?: number };
+        h24?: { buys?: number; sells?: number };
+      };
+    };
+    relationships?: {
+      base_token?: { data?: { id?: string } };
+      dex?: { data?: { id?: string } };
+    };
+  }>;
+  included?: Array<{
+    id?: string;
+    attributes?: { address?: string; symbol?: string; name?: string; image_url?: string };
+  }>;
+}
+
+function appendGeckoTerminalPools(
+  payload: GtPoolPayload | null | undefined,
+  seenMints: Set<string>,
+  items: SolanaLaunchItem[],
+  now: number,
+  maxItems: number
+) {
+  if (!payload?.data) return;
+  const tokenMap = new Map<
+    string,
+    { address?: string; symbol?: string; name?: string; image_url?: string }
+  >();
+  for (const inc of payload.included ?? []) {
+    if (inc.id && inc.attributes) {
+      tokenMap.set(inc.id, inc.attributes);
+    }
+  }
+  for (const pool of payload.data) {
+    if (items.length >= maxItems) break;
+    const attr = pool.attributes;
+    if (!attr) continue;
+    const tokenId = pool.relationships?.base_token?.data?.id || "";
+    const tokenMeta = tokenMap.get(tokenId);
+    const mint = tokenMeta?.address || tokenId.replace(/^solana_/, "");
+    const priceUsd = Number(attr.base_token_price_usd || 0);
+    if (!isValidSolanaMint(mint) || seenMints.has(mint) || priceUsd <= 0) {
+      continue;
+    }
+    seenMints.add(mint);
+    const createdMs = attr.pool_created_at ? Date.parse(attr.pool_created_at) : NaN;
+    const pairAgeHours = Number.isFinite(createdMs)
+      ? Number(Math.max(0, (now - createdMs) / 3_600_000).toFixed(2))
+      : null;
+    const pairSym = (
+      tokenMeta?.symbol ||
+      (attr.name || "").split("/")[0]?.trim() ||
+      mint.slice(0, 4)
+    ).toUpperCase();
+    items.push({
+      mint,
+      symbol: pairSym,
+      name: tokenMeta?.name || pairSym,
+      dexId: pool.relationships?.dex?.data?.id || "solana-dex",
+      pairAddress: attr.address || "",
+      priceUsd,
+      liquidityUsd: Number(attr.reserve_in_usd || 0),
+      fdvUsd: Number(attr.fdv_usd || 0),
+      marketCapUsd: Number(attr.market_cap_usd || attr.fdv_usd || 0),
+      volume24hUsd: Number(attr.volume_usd?.h24 || 0),
+      volume1hUsd: Number(attr.volume_usd?.h1 || 0),
+      priceChange5m: Number(attr.price_change_percentage?.m5 || 0),
+      priceChange1h: Number(attr.price_change_percentage?.h1 || 0),
+      priceChange6h: Number(attr.price_change_percentage?.h6 || 0),
+      priceChange24h: Number(attr.price_change_percentage?.h24 || 0),
+      txns5m: {
+        buys: Number(attr.transactions?.m5?.buys ?? 0),
+        sells: Number(attr.transactions?.m5?.sells ?? 0),
+      },
+      txns1h: {
+        buys: Number(attr.transactions?.h1?.buys ?? 0),
+        sells: Number(attr.transactions?.h1?.sells ?? 0),
+      },
+      txns24h: {
+        buys: Number(attr.transactions?.h24?.buys ?? 0),
+        sells: Number(attr.transactions?.h24?.sells ?? 0),
+      },
+      pairAgeHours,
+      pairCreatedAt: Number.isFinite(createdMs) ? createdMs : null,
+      boostsCount: 0,
+      isNewLaunch: pairAgeHours !== null ? pairAgeHours <= 48 : true,
+      isBoosted: false,
+      iconUrl: tokenMeta?.image_url,
+    });
+  }
+}
+
+export async function fetchSolanaNewLaunches(options?: {
+  forceFresh?: boolean;
+}): Promise<{
   items: SolanaLaunchItem[];
   fetchedAt: string;
   cached: boolean;
 }> {
   const now = Date.now();
-  if (launchesCache && now - launchesCache.fetchedAt < 30_000) {
+  if (!options?.forceFresh && launchesCache && now - launchesCache.fetchedAt < 10_000) {
     return {
       items: launchesCache.items,
       fetchedAt: new Date(launchesCache.fetchedAt).toISOString(),
@@ -921,21 +1028,26 @@ export async function fetchSolanaNewLaunches(): Promise<{
   }
 
   const headers = { Accept: "application/json", "User-Agent": "HenzyApp/1.0" };
-  const [profilesRes, boostsLatestRes, boostsTopRes] = await Promise.all([
+  const [profilesRes, boostsLatestRes, boostsTopRes, gtNewRes] = await Promise.all([
     fetchJsonWithTimeout<DexProfileOrBoost[]>(
       "https://api.dexscreener.com/token-profiles/latest/v1",
       { headers },
-      6500
+      6000
     ),
     fetchJsonWithTimeout<DexProfileOrBoost[]>(
       "https://api.dexscreener.com/token-boosts/latest/v1",
       { headers },
-      6500
+      6000
     ),
     fetchJsonWithTimeout<DexProfileOrBoost[]>(
       "https://api.dexscreener.com/token-boosts/top/v1",
       { headers },
-      6500
+      6000
+    ),
+    fetchJsonWithTimeout<GtPoolPayload>(
+      "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?include=base_token",
+      { headers },
+      6000
     ),
   ]);
 
@@ -999,12 +1111,13 @@ export async function fetchSolanaNewLaunches(): Promise<{
   }
 
   const items: SolanaLaunchItem[] = [];
+  const seenMints = new Set<string>();
 
   if (mints.length > 0) {
     const batchRes = await fetchJsonWithTimeout<DexPair[] | { pairs?: DexPair[] }>(
       `https://api.dexscreener.com/tokens/v1/solana/${mints.join(",")}`,
       { headers },
-      7500
+      6500
     );
 
     const pairs = Array.isArray(batchRes.data)
@@ -1029,8 +1142,9 @@ export async function fetchSolanaNewLaunches(): Promise<{
       const pair = bestPairByMint.get(mint);
       const meta = metaByMint.get(mint)!;
       if (!pair || Number(pair.priceUsd || 0) <= 0) continue;
+      seenMints.add(mint);
       const pairAgeHours = pair.pairCreatedAt
-        ? Number(Math.max(0, (now - pair.pairCreatedAt) / 3_600_000).toFixed(1))
+        ? Number(Math.max(0, (now - pair.pairCreatedAt) / 3_600_000).toFixed(2))
         : null;
       items.push({
         mint,
@@ -1071,14 +1185,16 @@ export async function fetchSolanaNewLaunches(): Promise<{
     }
   }
 
-  // Fallback 1: DexScreener search if profiles/boosts were empty or rate-limited
+  // Always merge newly deployed on-chain Solana pools from GeckoTerminal so steady launches stream in
+  appendGeckoTerminalPools(gtNewRes.data, seenMints, items, now, 40);
+
+  // Fallback 1: DexScreener search if both DexScreener profiles/boosts and GeckoTerminal new_pools returned empty
   if (items.length === 0) {
     const searchRes = await fetchJsonWithTimeout<{ pairs?: DexPair[] }>(
       "https://api.dexscreener.com/latest/dex/search?q=pump",
       { headers },
       6500
     );
-    const seenMints = new Set<string>();
     for (const pair of searchRes.data?.pairs ?? []) {
       const mint = pair.baseToken?.address;
       if (
@@ -1092,7 +1208,7 @@ export async function fetchSolanaNewLaunches(): Promise<{
       }
       seenMints.add(mint);
       const pairAgeHours = pair.pairCreatedAt
-        ? Number(Math.max(0, (now - pair.pairCreatedAt) / 3_600_000).toFixed(1))
+        ? Number(Math.max(0, (now - pair.pairCreatedAt) / 3_600_000).toFixed(2))
         : null;
       items.push({
         mint,
@@ -1130,126 +1246,18 @@ export async function fetchSolanaNewLaunches(): Promise<{
         iconUrl: pair.info?.imageUrl,
         dexUrl: pair.url,
       });
-      if (items.length >= 25) break;
+      if (items.length >= 30) break;
     }
   }
 
-  // Fallback 2: GeckoTerminal Solana trending & new pools
+  // Fallback 2: GeckoTerminal trending pools if still empty
   if (items.length === 0) {
-    interface GtPoolPayload {
-      data?: Array<{
-        attributes?: {
-          address?: string;
-          name?: string;
-          pool_created_at?: string;
-          base_token_price_usd?: string;
-          reserve_in_usd?: string;
-          fdv_usd?: string;
-          market_cap_usd?: string;
-          volume_usd?: { h1?: string; h24?: string };
-          price_change_percentage?: { m5?: string; h1?: string; h6?: string; h24?: string };
-          transactions?: {
-            m5?: { buys?: number; sells?: number };
-            h1?: { buys?: number; sells?: number };
-            h24?: { buys?: number; sells?: number };
-          };
-        };
-        relationships?: {
-          base_token?: { data?: { id?: string } };
-          dex?: { data?: { id?: string } };
-        };
-      }>;
-      included?: Array<{
-        id?: string;
-        attributes?: { address?: string; symbol?: string; name?: string; image_url?: string };
-      }>;
-    }
-
-    const [gtTrending, gtNew] = await Promise.all([
-      fetchJsonWithTimeout<GtPoolPayload>(
-        "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?include=base_token",
-        { headers },
-        6500
-      ),
-      fetchJsonWithTimeout<GtPoolPayload>(
-        "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?include=base_token",
-        { headers },
-        6500
-      ),
-    ]);
-
-    const seenMints = new Set<string>();
-    for (const payload of [gtTrending.data, gtNew.data]) {
-      if (!payload?.data) continue;
-      const tokenMap = new Map<
-        string,
-        { address?: string; symbol?: string; name?: string; image_url?: string }
-      >();
-      for (const inc of payload.included ?? []) {
-        if (inc.id && inc.attributes) {
-          tokenMap.set(inc.id, inc.attributes);
-        }
-      }
-      for (const pool of payload.data) {
-        const attr = pool.attributes;
-        if (!attr) continue;
-        const tokenId = pool.relationships?.base_token?.data?.id || "";
-        const tokenMeta = tokenMap.get(tokenId);
-        const mint =
-          tokenMeta?.address || tokenId.replace(/^solana_/, "");
-        const priceUsd = Number(attr.base_token_price_usd || 0);
-        if (!isValidSolanaMint(mint) || seenMints.has(mint) || priceUsd <= 0) {
-          continue;
-        }
-        seenMints.add(mint);
-        const createdMs = attr.pool_created_at ? Date.parse(attr.pool_created_at) : NaN;
-        const pairAgeHours = Number.isFinite(createdMs)
-          ? Number(Math.max(0, (now - createdMs) / 3_600_000).toFixed(1))
-          : null;
-        const pairSym = (
-          tokenMeta?.symbol ||
-          (attr.name || "").split("/")[0]?.trim() ||
-          mint.slice(0, 4)
-        ).toUpperCase();
-        items.push({
-          mint,
-          symbol: pairSym,
-          name: tokenMeta?.name || pairSym,
-          dexId: pool.relationships?.dex?.data?.id || "solana-dex",
-          pairAddress: attr.address || "",
-          priceUsd,
-          liquidityUsd: Number(attr.reserve_in_usd || 0),
-          fdvUsd: Number(attr.fdv_usd || 0),
-          marketCapUsd: Number(attr.market_cap_usd || attr.fdv_usd || 0),
-          volume24hUsd: Number(attr.volume_usd?.h24 || 0),
-          volume1hUsd: Number(attr.volume_usd?.h1 || 0),
-          priceChange5m: Number(attr.price_change_percentage?.m5 || 0),
-          priceChange1h: Number(attr.price_change_percentage?.h1 || 0),
-          priceChange6h: Number(attr.price_change_percentage?.h6 || 0),
-          priceChange24h: Number(attr.price_change_percentage?.h24 || 0),
-          txns5m: {
-            buys: Number(attr.transactions?.m5?.buys ?? 0),
-            sells: Number(attr.transactions?.m5?.sells ?? 0),
-          },
-          txns1h: {
-            buys: Number(attr.transactions?.h1?.buys ?? 0),
-            sells: Number(attr.transactions?.h1?.sells ?? 0),
-          },
-          txns24h: {
-            buys: Number(attr.transactions?.h24?.buys ?? 0),
-            sells: Number(attr.transactions?.h24?.sells ?? 0),
-          },
-          pairAgeHours,
-          pairCreatedAt: Number.isFinite(createdMs) ? createdMs : null,
-          boostsCount: 0,
-          isNewLaunch: pairAgeHours !== null ? pairAgeHours <= 48 : true,
-          isBoosted: false,
-          iconUrl: tokenMeta?.image_url,
-        });
-        if (items.length >= 28) break;
-      }
-      if (items.length >= 28) break;
-    }
+    const gtTrending = await fetchJsonWithTimeout<GtPoolPayload>(
+      "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?include=base_token",
+      { headers },
+      6500
+    );
+    appendGeckoTerminalPools(gtTrending.data, seenMints, items, now, 35);
   }
 
   items.sort((a, b) => {
@@ -1283,3 +1291,198 @@ export async function fetchSolanaNewLaunches(): Promise<{
     cached: false,
   };
 }
+
+export interface SolanaLivePriceTick {
+  mint: string;
+  pairAddress: string;
+  priceUsd: number;
+  liquidityUsd: number;
+  fdvUsd: number;
+  marketCapUsd: number;
+  volume24hUsd: number;
+  volume1hUsd: number;
+  priceChange5m: number;
+  priceChange1h: number;
+  priceChange6h: number;
+  priceChange24h: number;
+  txns5m: { buys: number; sells: number };
+  txns1h: { buys: number; sells: number };
+  txns24h: { buys: number; sells: number };
+  pairAgeHours: number | null;
+}
+
+const livePricesCache = new Map<
+  string,
+  { prices: Record<string, SolanaLivePriceTick>; fetchedAt: number }
+>();
+
+export async function fetchSolanaLivePrices(
+  rawMints: string[],
+  options?: { forceFresh?: boolean }
+): Promise<{
+  prices: Record<string, SolanaLivePriceTick>;
+  fetchedAt: string;
+  cached: boolean;
+}> {
+  const cleanMints = Array.from(
+    new Set(
+      rawMints
+        .map((m) => m.trim())
+        .filter((m) => isValidSolanaMint(m))
+    )
+  ).slice(0, 30);
+
+  const now = Date.now();
+  if (cleanMints.length === 0) {
+    return { prices: {}, fetchedAt: new Date(now).toISOString(), cached: false };
+  }
+
+  const cacheKey = [...cleanMints].sort().join(",");
+  const cached = livePricesCache.get(cacheKey);
+  if (!options?.forceFresh && cached && now - cached.fetchedAt < 3_500) {
+    return {
+      prices: cached.prices,
+      fetchedAt: new Date(cached.fetchedAt).toISOString(),
+      cached: true,
+    };
+  }
+
+  interface DexPairTick {
+    chainId?: string;
+    pairAddress?: string;
+    baseToken?: { address?: string };
+    priceUsd?: string;
+    liquidity?: { usd?: number };
+    fdv?: number;
+    marketCap?: number;
+    volume?: { h24?: number; h1?: number };
+    priceChange?: { m5?: number; h1?: number; h6?: number; h24?: number };
+    txns?: {
+      m5?: { buys?: number; sells?: number };
+      h1?: { buys?: number; sells?: number };
+      h24?: { buys?: number; sells?: number };
+    };
+    pairCreatedAt?: number;
+  }
+
+  const headers = { Accept: "application/json", "User-Agent": "HenzyApp/1.0" };
+  const batchRes = await fetchJsonWithTimeout<DexPairTick[] | { pairs?: DexPairTick[] }>(
+    `https://api.dexscreener.com/tokens/v1/solana/${cleanMints.join(",")}`,
+    { headers },
+    5000
+  );
+
+  const pairs = Array.isArray(batchRes.data)
+    ? batchRes.data
+    : Array.isArray((batchRes.data as { pairs?: DexPairTick[] } | null)?.pairs)
+      ? (batchRes.data as { pairs: DexPairTick[] }).pairs
+      : [];
+
+  const bestByMint = new Map<string, DexPairTick>();
+  for (const p of pairs) {
+    if (p.chainId !== "solana" || !p.baseToken?.address) continue;
+    const mint = p.baseToken.address;
+    const prev = bestByMint.get(mint);
+    const liq = Number(p.liquidity?.usd ?? 0);
+    const prevLiq = Number(prev?.liquidity?.usd ?? -1);
+    if (!prev || liq > prevLiq) {
+      bestByMint.set(mint, p);
+    }
+  }
+
+  const prices: Record<string, SolanaLivePriceTick> = {};
+  for (const [mint, pair] of bestByMint.entries()) {
+    const px = Number(pair.priceUsd || 0);
+    if (px <= 0) continue;
+    const pairAgeHours = pair.pairCreatedAt
+      ? Number(Math.max(0, (now - pair.pairCreatedAt) / 3_600_000).toFixed(2))
+      : null;
+    prices[mint] = {
+      mint,
+      pairAddress: pair.pairAddress || "",
+      priceUsd: px,
+      liquidityUsd: Number(pair.liquidity?.usd ?? 0),
+      fdvUsd: Number(pair.fdv ?? 0),
+      marketCapUsd: Number(pair.marketCap ?? pair.fdv ?? 0),
+      volume24hUsd: Number(pair.volume?.h24 ?? 0),
+      volume1hUsd: Number(pair.volume?.h1 ?? 0),
+      priceChange5m: Number(pair.priceChange?.m5 ?? 0),
+      priceChange1h: Number(pair.priceChange?.h1 ?? 0),
+      priceChange6h: Number(pair.priceChange?.h6 ?? 0),
+      priceChange24h: Number(pair.priceChange?.h24 ?? 0),
+      txns5m: {
+        buys: Number(pair.txns?.m5?.buys ?? 0),
+        sells: Number(pair.txns?.m5?.sells ?? 0),
+      },
+      txns1h: {
+        buys: Number(pair.txns?.h1?.buys ?? 0),
+        sells: Number(pair.txns?.h1?.sells ?? 0),
+      },
+      txns24h: {
+        buys: Number(pair.txns?.h24?.buys ?? 0),
+        sells: Number(pair.txns?.h24?.sells ?? 0),
+      },
+      pairAgeHours,
+    };
+  }
+
+  // Fallback for any mints missing from DexScreener via GeckoTerminal multi-token endpoint
+  const missing = cleanMints.filter((m) => !prices[m]);
+  if (missing.length > 0) {
+    interface GtMultiPayload {
+      data?: Array<{
+        attributes?: {
+          address?: string;
+          price_usd?: string;
+          fdv_usd?: string;
+          market_cap_usd?: string;
+          volume_usd?: { h24?: string };
+          total_reserve_in_usd?: string;
+        };
+      }>;
+    }
+    const gtMulti = await fetchJsonWithTimeout<GtMultiPayload>(
+      `https://api.geckoterminal.com/api/v2/networks/solana/tokens/multi/${missing.slice(0, 30).join(",")}`,
+      { headers },
+      4500
+    );
+    for (const tok of gtMulti.data?.data ?? []) {
+      const mint = tok.attributes?.address;
+      const px = Number(tok.attributes?.price_usd || 0);
+      if (!mint || px <= 0 || prices[mint]) continue;
+      prices[mint] = {
+        mint,
+        pairAddress: "",
+        priceUsd: px,
+        liquidityUsd: Number(tok.attributes?.total_reserve_in_usd || 0),
+        fdvUsd: Number(tok.attributes?.fdv_usd || 0),
+        marketCapUsd: Number(tok.attributes?.market_cap_usd || tok.attributes?.fdv_usd || 0),
+        volume24hUsd: Number(tok.attributes?.volume_usd?.h24 || 0),
+        volume1hUsd: 0,
+        priceChange5m: 0,
+        priceChange1h: 0,
+        priceChange6h: 0,
+        priceChange24h: 0,
+        txns5m: { buys: 0, sells: 0 },
+        txns1h: { buys: 0, sells: 0 },
+        txns24h: { buys: 0, sells: 0 },
+        pairAgeHours: null,
+      };
+    }
+  }
+
+  if (Object.keys(prices).length > 0) {
+    livePricesCache.set(cacheKey, { prices, fetchedAt: now });
+    if (livePricesCache.size > 40) {
+      const oldest = livePricesCache.keys().next().value;
+      if (oldest) livePricesCache.delete(oldest);
+    }
+  }
+
+  return {
+    prices,
+    fetchedAt: new Date(now).toISOString(),
+    cached: false,
+  };
+}
+

@@ -14,6 +14,7 @@ import {
   OperationType,
   db,
   handleFirestoreError,
+  withFirestoreRetry,
 } from "../lib/firebase";
 import type {
   AfterReportData,
@@ -101,7 +102,7 @@ async function runEnsureUserProfile(params: {
   const ref = doc(db, "users", uid);
 
   try {
-    const snap = await getDoc(ref);
+    const snap = await withFirestoreRetry(() => getDoc(ref));
     if (!snap.exists()) {
       const payload: Record<string, unknown> = {
         uid,
@@ -137,7 +138,7 @@ async function runEnsureUserProfile(params: {
         payload.contentAngles = onboarding.contentAngles.slice(0, 10).map((v) => String(v).slice(0, 80));
       }
 
-      await setDoc(ref, payload);
+      await withFirestoreRetry(() => setDoc(ref, payload));
       parentProfileVerified = true;
       return {
         uid,
@@ -197,7 +198,7 @@ async function runEnsureUserProfile(params: {
       patch.onboardingMessagesUsed = Math.min(100, onboarding.messagesUsed);
     }
 
-    await updateDoc(ref, patch);
+    await withFirestoreRetry(() => updateDoc(ref, patch));
 
     return {
       uid,
@@ -241,12 +242,14 @@ export async function updateUserWalletVerification(
 ): Promise<void> {
   const path = `users/${uid}`;
   try {
-    await updateDoc(doc(db, "users", uid), {
-      walletAddress: walletAddress.slice(0, 64),
-      walletVerified,
-      onboardingCompleted: true,
-      updatedAt: serverTimestamp(),
-    });
+    await withFirestoreRetry(() =>
+      updateDoc(doc(db, "users", uid), {
+        walletAddress: walletAddress.slice(0, 64),
+        walletVerified,
+        onboardingCompleted: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -266,25 +269,29 @@ export async function syncStateDocToFirestore(
   try {
     const cacheKey = `${uid}:${docId}`;
     if (!knownExistingStateDocs.has(cacheKey)) {
-      const snap = await getDoc(ref);
+      const snap = await withFirestoreRetry(() => getDoc(ref));
       if (snap.exists()) {
         knownExistingStateDocs.add(cacheKey);
       }
     }
 
     if (knownExistingStateDocs.has(cacheKey)) {
-      await updateDoc(ref, {
-        payload,
-        updatedAt: serverTimestamp(),
-      });
+      await withFirestoreRetry(() =>
+        updateDoc(ref, {
+          payload,
+          updatedAt: serverTimestamp(),
+        })
+      );
     } else {
-      await setDoc(ref, {
-        uid,
-        kind,
-        payload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await withFirestoreRetry(() =>
+        setDoc(ref, {
+          uid,
+          kind,
+          payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
       knownExistingStateDocs.add(cacheKey);
     }
   } catch (err) {
@@ -345,7 +352,7 @@ export async function syncTradeToFirestore(trade: PaperTrade): Promise<void> {
   }
 
   try {
-    await setDoc(ref, payload);
+    await withFirestoreRetry(() => setDoc(ref, payload));
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
@@ -363,20 +370,22 @@ export async function syncDraftToFirestore(draft: DraftedPost): Promise<void> {
     .map((v) => String(v).slice(0, 200));
 
   try {
-    await setDoc(ref, {
-      uid,
-      draftId,
-      source: String(draft.source || "reflection").slice(0, 64),
-      format: String(draft.format || "tweet").slice(0, 64),
-      topic: String(draft.topic || "discipline").slice(0, 240),
-      draft: String(draft.draft || "Draft").slice(0, 4000),
-      voiceNotes,
-      studiedPostsCount: Math.max(
-        0,
-        Math.min(100, Number(draft.studied_posts_count || 0))
-      ),
-      createdAt: serverTimestamp(),
-    });
+    await withFirestoreRetry(() =>
+      setDoc(ref, {
+        uid,
+        draftId,
+        source: String(draft.source || "reflection").slice(0, 64),
+        format: String(draft.format || "tweet").slice(0, 64),
+        topic: String(draft.topic || "discipline").slice(0, 240),
+        draft: String(draft.draft || "Draft").slice(0, 4000),
+        voiceNotes,
+        studiedPostsCount: Math.max(
+          0,
+          Math.min(100, Number(draft.studied_posts_count || 0))
+        ),
+        createdAt: serverTimestamp(),
+      })
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
@@ -392,23 +401,25 @@ export async function syncAuditLogToFirestore(
   const ref = doc(db, "users", uid, "audit_logs", logId);
 
   try {
-    await setDoc(ref, {
-      uid,
-      logId,
-      toolName: String(entry.tool_name || "tool").slice(0, 128),
-      dataSource: String(entry.data_source || "local").slice(0, 128),
-      mandateStatus:
-        entry.mandate_status === "PASS" || entry.mandate_status === "VIOLATION"
-          ? entry.mandate_status
-          : "N/A",
-      outputSummary: String(entry.output_summary || "").slice(0, 1000),
-      durationMs: Math.max(0, Number(entry.duration_ms || 0)),
-      timestampIso: String(entry.timestamp || new Date().toISOString()).slice(
-        0,
-        64
-      ),
-      createdAt: serverTimestamp(),
-    });
+    await withFirestoreRetry(() =>
+      setDoc(ref, {
+        uid,
+        logId,
+        toolName: String(entry.tool_name || "tool").slice(0, 128),
+        dataSource: String(entry.data_source || "local").slice(0, 128),
+        mandateStatus:
+          entry.mandate_status === "PASS" || entry.mandate_status === "VIOLATION"
+            ? entry.mandate_status
+            : "N/A",
+        outputSummary: String(entry.output_summary || "").slice(0, 1000),
+        durationMs: Math.max(0, Number(entry.duration_ms || 0)),
+        timestampIso: String(entry.timestamp || new Date().toISOString()).slice(
+          0,
+          64
+        ),
+        createdAt: serverTimestamp(),
+      })
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
@@ -438,8 +449,8 @@ export async function hydrateWorkspaceFromFirestore(
   };
 
   try {
-    const stateSnap = await getDocs(
-      query(collection(db, "users", uid, "state"), limit(20))
+    const stateSnap = await withFirestoreRetry(() =>
+      getDocs(query(collection(db, "users", uid, "state"), limit(20)))
     );
     stateSnap.forEach((docSnap) => {
       const data = docSnap.data() as { kind?: StateKind; payload?: unknown };
@@ -473,29 +484,31 @@ export async function hydrateWorkspaceFromFirestore(
       }
     });
 
-    const [tradesSnap, draftsSnap, auditSnap] = await Promise.all([
-      getDocs(
-        query(
-          collection(db, "users", uid, "trades"),
-          orderBy("createdAt", "desc"),
-          limit(50)
-        )
-      ),
-      getDocs(
-        query(
-          collection(db, "users", uid, "drafts"),
-          orderBy("createdAt", "desc"),
-          limit(25)
-        )
-      ),
-      getDocs(
-        query(
-          collection(db, "users", uid, "audit_logs"),
-          orderBy("createdAt", "desc"),
-          limit(50)
-        )
-      ),
-    ]);
+    const [tradesSnap, draftsSnap, auditSnap] = await withFirestoreRetry(() =>
+      Promise.all([
+        getDocs(
+          query(
+            collection(db, "users", uid, "trades"),
+            orderBy("createdAt", "desc"),
+            limit(50)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, "users", uid, "drafts"),
+            orderBy("createdAt", "desc"),
+            limit(25)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, "users", uid, "audit_logs"),
+            orderBy("createdAt", "desc"),
+            limit(50)
+          )
+        ),
+      ])
+    );
 
     tradesSnap.forEach((d) => {
       const row = d.data() as Record<string, unknown>;

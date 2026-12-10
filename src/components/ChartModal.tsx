@@ -3,6 +3,7 @@ import { motion } from "motion/react";
 import { useEffect, useState } from "react";
 import {
   type OhlcCandle,
+  buildDexPoolCurveCandles,
   fetchCoinMarketData,
   fetchHistoricalOhlc,
 } from "../services/coingecko";
@@ -107,6 +108,8 @@ export function ChartModal({
           {
             symbol: target.symbol,
             mint: target.mint,
+            pairAddress: target.pairAddress,
+            launchItem: target.launchItem,
           }
         );
         if (cancelled) return;
@@ -117,11 +120,20 @@ export function ChartModal({
           setLiveSpotPrice((prev) => (prev > 0 ? prev : lastClose));
         }
       } catch {
-        if (target.mint) {
+        if (target.launchItem && target.launchItem.priceUsd > 0) {
+          if (cancelled) return;
+          setLiveSpotPrice(target.launchItem.priceUsd);
+          setCandles(buildDexPoolCurveCandles(target.launchItem));
+          setSource("DexScreener Solana Pool Curve");
+          setError(null);
+          return;
+        }
+        const researchQuery = target.mint || target.symbol;
+        if (researchQuery) {
           try {
-            const rep = await runMemeResearch(target.mint);
+            const rep = await runMemeResearch(researchQuery);
             if (cancelled) return;
-            if (rep.found) {
+            if (rep.found && rep.priceUsd > 0) {
               setLiveSpotPrice(rep.priceUsd);
               setCandles(buildDexFallbackCandles(rep));
               setSource("DexScreener Solana Pool Curve");
@@ -153,8 +165,15 @@ export function ChartModal({
           const rep = await runMemeResearch(target.mint);
           if (rep.found && rep.priceUsd > 0) nextPrice = rep.priceUsd;
         } else {
-          const cg = await fetchCoinMarketData([target.coinId]);
-          if (cg.coins[0]?.price) nextPrice = cg.coins[0].price;
+          const cg = await fetchCoinMarketData([target.coinId]).catch(
+            () => null
+          );
+          if (cg?.coins[0]?.price) {
+            nextPrice = cg.coins[0].price;
+          } else if (target.symbol) {
+            const rep = await runMemeResearch(target.symbol);
+            if (rep.found && rep.priceUsd > 0) nextPrice = rep.priceUsd;
+          }
         }
         if (!active || nextPrice <= 0) return;
         setLiveSpotPrice(nextPrice);
@@ -201,15 +220,15 @@ export function ChartModal({
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-label={`${target.symbol} interactive chart`}
-        className="w-full max-w-5xl h-[86dvh] rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.12] shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-5xl h-[90dvh] sm:h-[86dvh] rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.12] shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Chart Modal Header */}
-        <div className="shrink-0 px-4 py-3 border-b border-slate-200 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="shrink-0 px-3 sm:px-4 py-2.5 sm:py-3 border-b border-slate-200 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <span className="text-sm font-bold text-slate-900 dark:text-white">
               {target.symbol}
             </span>
-            <span className="text-xs text-slate-500 dark:text-[#8E8E98] truncate">
+            <span className="text-xs text-slate-500 dark:text-[#8E8E98] truncate max-w-[140px] sm:max-w-none">
               {target.name}
             </span>
             {liveSpotPrice > 0 && (
@@ -229,11 +248,12 @@ export function ChartModal({
                   symbol: target.symbol,
                   name: target.name,
                   priceUsd: liveSpotPrice || target.priceUsd,
+                  launchItem: target.launchItem,
                   defaultTab: "rug",
                 });
                 onClose();
               }}
-              className="min-h-[32px] px-3 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-xs font-medium text-slate-900 dark:text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[32px] px-2.5 sm:px-3 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-xs font-medium text-slate-900 dark:text-white inline-flex items-center gap-1.5 whitespace-nowrap"
             >
               <ShieldAlert className="w-3.5 h-3.5" />
               <span>Audit &amp; Swap</span>
@@ -249,7 +269,7 @@ export function ChartModal({
                 );
                 onClose();
               }}
-              className="min-h-[32px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[32px] px-2.5 sm:px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>Ask Henzy</span>
@@ -266,7 +286,7 @@ export function ChartModal({
         </div>
 
         {/* Chart Canvas */}
-        <div className="flex-1 min-h-0 p-3 flex flex-col">
+        <div className="flex-1 min-h-0 p-2 sm:p-3 flex flex-col">
           <TradingChartCanvas
             coinId={target.coinId}
             symbol={target.symbol}

@@ -12,6 +12,7 @@ import {
   getCachedPriceMap,
   normalizeCoinId,
 } from "./coingecko";
+import { fetchSolanaLivePrices } from "./rugAnalyzer";
 import {
   loadMandate,
   loadPortfolio,
@@ -106,7 +107,9 @@ export function computePortfolioSnapshot(
   };
 }
 
-export async function getLivePaperPortfolio(): Promise<PortfolioSnapshot> {
+export async function getLivePaperPortfolio(
+  liveMintPrices?: Record<string, number>
+): Promise<PortfolioSnapshot> {
   const portfolio = loadPortfolio();
   const ids = portfolio.positions.map((p) => p.coin_id);
   if (ids.length === 0) {
@@ -114,44 +117,57 @@ export async function getLivePaperPortfolio(): Promise<PortfolioSnapshot> {
   }
 
   try {
-    const market = await fetchCoinMarketData(ids).catch(() => null);
     const liveMap: Record<string, number> = {};
-    if (market) {
-      for (const c of market.coins) {
-        liveMap[c.id] = c.price;
+
+    // Apply any already-polled 5s live mint prices first
+    if (liveMintPrices) {
+      for (const p of portfolio.positions) {
+        if (p.mint && liveMintPrices[p.mint] && liveMintPrices[p.mint] > 0) {
+          liveMap[p.coin_id] = liveMintPrices[p.mint];
+        }
       }
     }
 
-    const unpricedMintPositions = portfolio.positions.filter(
-      (p) => p.mint && (!liveMap[p.coin_id] || liveMap[p.coin_id] <= 0)
+    // Batch-fetch live DEX prices for remaining mint positions
+    const mintsToFetch = Array.from(
+      new Set(
+        portfolio.positions
+          .filter((p) => p.mint && (!liveMap[p.coin_id] || liveMap[p.coin_id] <= 0))
+          .map((p) => p.mint!)
+      )
     );
-    if (unpricedMintPositions.length > 0) {
-      await Promise.all(
-        unpricedMintPositions.slice(0, 6).map(async (p) => {
-          try {
-            const res = await fetch(
-              `/api/memes/research?q=${encodeURIComponent(p.mint!)}`
-            );
-            if (!res.ok) return;
-            const data = (await res.json()) as {
-              found?: boolean;
-              pair?: { priceUsd?: string };
-            };
-            const px = Number(data.pair?.priceUsd || 0);
-            if (data.found && px > 0) {
-              liveMap[p.coin_id] = px;
-            }
-          } catch {
-            // ignore individual lookup error
+    if (mintsToFetch.length > 0) {
+      const batch = await fetchSolanaLivePrices(mintsToFetch).catch(() => null);
+      if (batch?.prices) {
+        for (const p of portfolio.positions) {
+          const tick = p.mint ? batch.prices[p.mint] : undefined;
+          if (tick && tick.priceUsd > 0) {
+            liveMap[p.coin_id] = tick.priceUsd;
           }
-        })
-      );
+        }
+      }
+    }
+
+    // Fallback to CoinGecko for non-mint or unresolved positions
+    const remainingIds = portfolio.positions
+      .filter((p) => !liveMap[p.coin_id] || liveMap[p.coin_id] <= 0)
+      .map((p) => p.coin_id);
+    const market =
+      remainingIds.length > 0
+        ? await fetchCoinMarketData(remainingIds).catch(() => null)
+        : null;
+    if (market) {
+      for (const c of market.coins) {
+        if (!liveMap[c.id] && c.price > 0) {
+          liveMap[c.id] = c.price;
+        }
+      }
     }
 
     return computePortfolioSnapshot(
       portfolio,
       liveMap,
-      market?.fetched_at || new Date().toISOString()
+      new Date().toISOString()
     );
   } catch {
     return computePortfolioSnapshot(portfolio);

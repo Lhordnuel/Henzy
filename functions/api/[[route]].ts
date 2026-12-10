@@ -11,6 +11,7 @@ import {
   refineLpStatus,
   buildRugAnalysisPromptContext,
   fetchSolanaNewLaunches,
+  fetchSolanaLivePrices,
   type SolanaRugAnalysisResult,
 } from "../../src/server/solanaRugCore";
 
@@ -72,10 +73,37 @@ function getOrderedModels(preferLightPrimary?: boolean): string[] {
   return [...healthy, ...cooled];
 }
 
+function sleepCf(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function dedupeCfErrorText(raw: string): string {
+  const clean = raw.replace(/\s+/g, " ").trim();
+  if (!clean) return "Request failed.";
+  const half = Math.floor(clean.length / 2);
+  if (half >= 16 && clean.slice(0, half).trim() === clean.slice(half).trim()) {
+    return clean.slice(0, half).trim();
+  }
+  return clean;
+}
+
+function buildRetrySchedule(preferLightPrimary?: boolean): string[] {
+  const ordered = getOrderedModels(preferLightPrimary);
+  const first = ordered[0] ?? MODEL_NAME;
+  const second = ordered[1] ?? first;
+  return second !== first
+    ? [first, second, second, first]
+    : [first, first, first];
+}
+
 function markModelCooldown(model: string, status: number) {
   if (status === 429 || status === 503 || status === 504 || status === 404) {
-    modelCooldownUntil.set(model, Date.now() + 180_000);
+    modelCooldownUntil.set(model, Date.now() + 20_000);
   }
+}
+
+function clearModelCooldown(model: string) {
+  modelCooldownUntil.delete(model);
 }
 
 function formatGeminiStatusError(
@@ -89,6 +117,7 @@ function formatGeminiStatusError(
   } catch {
     // keep raw
   }
+  clean = dedupeCfErrorText(clean);
 
   const fatalKeyError =
     status === 401 ||
@@ -173,13 +202,17 @@ async function generateGeminiJsonWithFallback(
     );
   }
 
-  const ordered = getOrderedModels(preferLightPrimary);
+  const schedule = buildRetrySchedule(preferLightPrimary);
+  const backoffsMs = [0, 300, 850, 1400];
   let lastErr: { message: string; status: number } = {
     message: "Gemini API unavailable.",
     status: 503,
   };
 
-  for (const model of ordered) {
+  for (let i = 0; i < schedule.length; i++) {
+    const model = schedule[i];
+    const delay = backoffsMs[i] ?? 1000;
+    if (delay > 0) await sleepCf(delay + Math.floor(Math.random() * 150));
     try {
       const res = await fetchWithTimeout(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -192,7 +225,7 @@ async function generateGeminiJsonWithFallback(
           },
           body: JSON.stringify(buildBody(model)),
         },
-        18_000
+        20_000
       );
 
       if (!res.ok) {
@@ -200,7 +233,7 @@ async function generateGeminiJsonWithFallback(
         const info = formatGeminiStatusError(res.status, text);
         markModelCooldown(model, info.status);
         lastErr = info;
-        if (info.fatalKeyError) break;
+        if (info.fatalKeyError || !info.transient) break;
         continue;
       }
 
@@ -214,23 +247,26 @@ async function generateGeminiJsonWithFallback(
         .filter((p) => typeof p.text === "string" && !p.thought)
         .map((p) => p.text)
         .join("");
+      clearModelCooldown(model);
       return text;
     } catch (err) {
       const isAbort = err instanceof DOMException && err.name === "AbortError";
       const status = isAbort ? 504 : 503;
       markModelCooldown(model, status);
-      lastErr = {
+      lastErr = formatGeminiStatusError(
         status,
-        message: isAbort
+        isAbort
           ? "Gemini request timed out."
           : err instanceof Error
             ? err.message
-            : "Gemini request failed.",
-      };
+            : "Gemini request failed."
+      );
     }
   }
 
-  throw Object.assign(new Error(lastErr.message), { status: lastErr.status });
+  throw Object.assign(new Error(dedupeCfErrorText(lastErr.message)), {
+    status: lastErr.status,
+  });
 }
 
 function buildGeminiRestBody(params: {
@@ -310,14 +346,19 @@ async function handleGeminiStream(
       // Flush initial SSE comment so Cloudflare Pages / browsers keep the stream open immediately
       await writer.write(encoder.encode(": connected\n\n")).catch(() => {});
 
-      const ordered = getOrderedModels();
+      const schedule = buildRetrySchedule();
+      const backoffsMs = [0, 300, 800, 1400];
       let completed = false;
       let lastErr: { message: string; status: number } = {
         message: "Gemini stream unavailable.",
         status: 503,
       };
 
-      for (const model of ordered) {
+      for (let i = 0; i < schedule.length; i++) {
+        const model = schedule[i];
+        const delay = backoffsMs[i] ?? 1000;
+        if (delay > 0) await sleepCf(delay + Math.floor(Math.random() * 150));
+
         const modelParts: Record<string, unknown>[] = [];
         const collectedFunctionCalls: unknown[] = [];
         let textBuffer = "";
@@ -349,7 +390,7 @@ async function handleGeminiStream(
                 })
               ),
             },
-            20_000
+            22_000
           );
 
           if (!upstream.ok || !upstream.body) {
@@ -357,7 +398,7 @@ async function handleGeminiStream(
             const info = formatGeminiStatusError(upstream.status, errTxt);
             markModelCooldown(model, info.status);
             lastErr = info;
-            if (info.fatalKeyError) break;
+            if (info.fatalKeyError || !info.transient) break;
             continue;
           }
 
@@ -469,6 +510,7 @@ async function handleGeminiStream(
             continue;
           }
 
+          clearModelCooldown(model);
           await sendEvent("done", {});
           completed = true;
           break;
@@ -493,13 +535,13 @@ async function handleGeminiStream(
           );
           markModelCooldown(model, info.status);
           lastErr = info;
-          if (info.fatalKeyError) break;
+          if (info.fatalKeyError || !info.transient) break;
         }
       }
 
       if (!completed) {
         await sendEvent("error", {
-          message: lastErr.message,
+          message: dedupeCfErrorText(lastErr.message),
           status: lastErr.status,
         });
       }
@@ -651,6 +693,7 @@ async function handleKlines(url: URL): Promise<Response> {
     .toUpperCase()
     .replace(/-PERP$/i, "");
   const mint = (url.searchParams.get("mint") || "").trim();
+  const pairParam = (url.searchParams.get("pairAddress") || "").trim();
   const days = Math.max(
     1,
     Math.min(10000, Number(url.searchParams.get("days")) || 7)
@@ -659,7 +702,7 @@ async function handleKlines(url: URL): Promise<Response> {
   const beforeTs =
     Number.isFinite(rawBefore) && rawBefore > 0 ? Math.floor(rawBefore) : null;
 
-  const cacheKey = `${coinId}:${rawSym}:${mint}:${days}:${beforeTs ?? "latest"}`;
+  const cacheKey = `${coinId}:${rawSym}:${mint}:${pairParam}:${days}:${beforeTs ?? "latest"}`;
   const now = Date.now();
   const cached = klinesCfCache.get(cacheKey);
   const cacheTtl = beforeTs ? 5 * 60_000 : 60_000;
@@ -803,7 +846,10 @@ async function handleKlines(url: URL): Promise<Response> {
     }
   }
 
-  if (isValidMint(mint)) {
+  const candidatePools: string[] = [];
+  if (isValidMint(pairParam)) candidatePools.push(pairParam);
+
+  if (isValidMint(mint) && candidatePools.length === 0) {
     try {
       const poolsRes = await fetchWithTimeout(
         `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${encodeURIComponent(
@@ -816,29 +862,116 @@ async function handleKlines(url: URL): Promise<Response> {
         const poolsJson = (await poolsRes.json()) as {
           data?: Array<{ attributes?: { address?: string } }>;
         };
-        const poolAddr = poolsJson?.data?.[0]?.attributes?.address;
-        if (poolAddr) {
-          const gtTf = days <= 1 ? "minute" : days <= 90 ? "hour" : "day";
-          const gtAgg =
-            days <= 1 ? 15 : days <= 7 ? 1 : days <= 30 ? 4 : days <= 90 ? 12 : 1;
-          const gtLimit = days <= 1 ? 144 : days <= 90 ? 220 : 365;
-          const headers = { Accept: "application/json", "User-Agent": "HenzyApp/1.0" };
+        for (const entry of poolsJson?.data ?? []) {
+          const addr = entry?.attributes?.address;
+          if (addr && !candidatePools.includes(addr)) candidatePools.push(addr);
+          if (candidatePools.length >= 2) break;
+        }
+      }
+    } catch {
+      // fall through
+    }
+  }
 
-          const parseGtRows = (
-            list: Array<[number, number, number, number, number, number]>
-          ): CfCandle[] =>
-            list.map(([tsSec, o, h, l, c, v]) => ({
-              ts: tsSec * 1000,
-              open: Number(o),
-              high: Number(h),
-              low: Number(l),
-              close: Number(c),
-              volume: Number(v || 0),
-            }));
+  if (candidatePools.length === 0 && (isValidMint(mint) || rawSym)) {
+    try {
+      const dexUrl = isValidMint(mint)
+        ? `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(mint)}`
+        : `https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(rawSym)}`;
+      const dexRes = await fetchWithTimeout(
+        dexUrl,
+        { headers: { Accept: "application/json", "User-Agent": "HenzyApp/1.0" } },
+        5500
+      );
+      if (dexRes.ok) {
+        const dexJson = (await dexRes.json()) as {
+          pairs?: Array<{
+            chainId?: string;
+            pairAddress?: string;
+            baseToken?: { symbol?: string };
+            liquidity?: { usd?: number };
+            volume?: { h24?: number };
+          }>;
+        };
+        const solPairs = (dexJson.pairs ?? [])
+          .filter((p) => p.chainId === "solana" && p.pairAddress)
+          .sort((a, b) => {
+            const exactA = rawSym && a.baseToken?.symbol?.toUpperCase() === rawSym ? 250_000 : 0;
+            const exactB = rawSym && b.baseToken?.symbol?.toUpperCase() === rawSym ? 250_000 : 0;
+            return (
+              exactB +
+              Number(b.liquidity?.usd ?? 0) +
+              Number(b.volume?.h24 ?? 0) * 0.25 -
+              (exactA + Number(a.liquidity?.usd ?? 0) + Number(a.volume?.h24 ?? 0) * 0.25)
+            );
+          });
+        for (const p of solPairs.slice(0, 2)) {
+          if (p.pairAddress && !candidatePools.includes(p.pairAddress)) {
+            candidatePools.push(p.pairAddress);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
 
+  if (candidatePools.length > 0) {
+    const headers = { Accept: "application/json", "User-Agent": "HenzyApp/1.0" };
+    const parseGtRows = (
+      list: Array<[number, number, number, number, number, number]>
+    ): CfCandle[] =>
+      list.map(([tsSec, o, h, l, c, v]) => ({
+        ts: tsSec * 1000,
+        open: Number(o),
+        high: Number(h),
+        low: Number(l),
+        close: Number(c),
+        volume: Number(v || 0),
+      }));
+
+    const primarySpec =
+      days <= 1
+        ? { tf: "minute", agg: 15, limit: 144 }
+        : days <= 7
+          ? { tf: "hour", agg: 1, limit: 220 }
+          : days <= 30
+            ? { tf: "hour", agg: 4, limit: 220 }
+            : days <= 90
+              ? { tf: "hour", agg: 12, limit: 220 }
+              : { tf: "day", agg: 1, limit: 365 };
+
+    const specs = beforeTs
+      ? [primarySpec]
+      : [
+          primarySpec,
+          { tf: "minute", agg: 15, limit: 240 },
+          { tf: "minute", agg: 5, limit: 240 },
+        ];
+
+    for (const poolAddr of candidatePools) {
+      let bestCandles: CfCandle[] = [];
+      let bestHasMore = false;
+
+      for (let sIdx = 0; sIdx < specs.length; sIdx++) {
+        const spec = specs[sIdx];
+        if (
+          sIdx > 0 &&
+          specs[sIdx - 1].tf === spec.tf &&
+          specs[sIdx - 1].agg === spec.agg
+        ) {
+          continue;
+        }
+        try {
           const batches: CfCandle[][] = [];
           let cursorSec = beforeTs ? Math.floor(beforeTs / 1000) : null;
-          const totalPages = beforeTs ? 1 : days > 1825 ? 4 : days > 365 ? 2 : 1;
+          const totalPages = beforeTs
+            ? 1
+            : days > 1825 && sIdx === 0
+              ? 4
+              : days > 365 && sIdx === 0
+                ? 2
+                : 1;
           let hasMore = false;
 
           for (let p = 0; p < totalPages; p++) {
@@ -846,7 +979,7 @@ async function handleKlines(url: URL): Promise<Response> {
             const ohlcvRes = await fetchWithTimeout(
               `https://api.geckoterminal.com/api/v2/networks/solana/pools/${encodeURIComponent(
                 poolAddr
-              )}/ohlcv/${gtTf}?aggregate=${gtAgg}&limit=${gtLimit}${cursorParam}`,
+              )}/ohlcv/${spec.tf}?aggregate=${spec.agg}&limit=${spec.limit}${cursorParam}`,
               { headers },
               6000
             ).catch(() => null);
@@ -877,20 +1010,33 @@ async function handleKlines(url: URL): Promise<Response> {
           }
 
           const candles = mergeCfCandles(batches, beforeTs);
-          if (candles.length >= (beforeTs ? 1 : 10)) {
-            const source = "Data by GeckoTerminal Solana DEX";
-            klinesCfCache.set(cacheKey, { source, candles, hasMore, fetchedAt: now });
-            return jsonResponse({
-              source,
-              fetched_at: new Date(now).toISOString(),
-              candles,
-              hasMore,
-            });
+          if (candles.length > bestCandles.length) {
+            bestCandles = candles;
+            bestHasMore = hasMore;
           }
+          if (bestCandles.length >= (beforeTs ? 1 : 10)) {
+            break;
+          }
+        } catch {
+          // try finer spec or next pool
         }
       }
-    } catch {
-      // fall through
+
+      if (bestCandles.length >= (beforeTs ? 1 : 2)) {
+        const source = "Data by GeckoTerminal Solana DEX";
+        klinesCfCache.set(cacheKey, {
+          source,
+          candles: bestCandles,
+          hasMore: bestHasMore,
+          fetchedAt: now,
+        });
+        return jsonResponse({
+          source,
+          fetched_at: new Date(now).toISOString(),
+          candles: bestCandles,
+          hasMore: bestHasMore,
+        });
+      }
     }
   }
 
@@ -1180,13 +1326,31 @@ const cfRugCache = new Map<
   { payload: SolanaRugAnalysisResult; fetchedAt: number }
 >();
 
-async function handleSolanaLaunches(): Promise<Response> {
+async function handleSolanaLaunches(url: URL): Promise<Response> {
   try {
-    const data = await fetchSolanaNewLaunches();
+    const forceFresh = url.searchParams.get("fresh") === "1";
+    const data = await fetchSolanaNewLaunches({ forceFresh });
     return jsonResponse(data);
   } catch (err) {
     return jsonResponse(
       { error: err instanceof Error ? err.message : "Failed to load Solana launches." },
+      502
+    );
+  }
+}
+
+async function handleSolanaPrices(url: URL): Promise<Response> {
+  try {
+    const rawMints = (url.searchParams.get("mints") || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const forceFresh = url.searchParams.get("fresh") === "1";
+    const data = await fetchSolanaLivePrices(rawMints, { forceFresh });
+    return jsonResponse(data);
+  } catch (err) {
+    return jsonResponse(
+      { error: err instanceof Error ? err.message : "Failed to fetch live Solana prices." },
       502
     );
   }
@@ -1658,7 +1822,10 @@ export async function onRequest(context: CFContext): Promise<Response> {
     return handleSolanaWallet(url, env);
   }
   if (pathname === "/api/solana/launches" && request.method === "GET") {
-    return handleSolanaLaunches();
+    return handleSolanaLaunches(url);
+  }
+  if (pathname === "/api/solana/prices" && request.method === "GET") {
+    return handleSolanaPrices(url);
   }
   if (pathname === "/api/solana/rug-analyze" && request.method === "POST") {
     return handleSolanaRugAnalyze(request, url, env);

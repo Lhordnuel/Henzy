@@ -2,12 +2,14 @@ import { WalletReadyState, type WalletName } from "@solana/wallet-adapter-base";
 import { useWallet } from "@solana/wallet-adapter-react";
 import { useWalletModal } from "@solana/wallet-adapter-react-ui";
 import { PublicKey } from "@solana/web3.js";
+import type { User } from "firebase/auth";
 import {
   Check,
   CheckCircle2,
   Copy,
   ExternalLink,
   Loader2,
+  LogOut,
   ShieldCheck,
   Wallet,
   X,
@@ -76,12 +78,18 @@ export function applyPresetWhitelistIfUntouched(focus: TradingMarketFocus) {
 }
 
 interface WalletAuthGateProps {
+  firebaseUser?: User | null;
+  onSignOut?: () => Promise<void> | void;
+  onSyncStateChange?: (syncing: boolean) => void;
   onClose: () => void;
   onAuthenticated: () => void;
   required?: boolean;
 }
 
 export function WalletAuthGate({
+  firebaseUser = null,
+  onSignOut,
+  onSyncStateChange,
   onClose,
   onAuthenticated,
   required = false,
@@ -328,10 +336,15 @@ export function WalletAuthGate({
     if (walletResult === false) return;
 
     setSigningIn(true);
+    onSyncStateChange?.(true);
     setError(null);
     setAuthDomainHint(null);
     try {
-      const user = await signInWithGooglePopup();
+      const user = firebaseUser ?? (await signInWithGooglePopup());
+      if (!user) {
+        // Mobile redirect flow initiated; browser is navigating to Google
+        return;
+      }
       const finalOnboarding = {
         ...onboarding,
         ...(walletResult ? { walletAddress: walletResult } : {}),
@@ -360,6 +373,7 @@ export function WalletAuthGate({
       }
     } finally {
       setSigningIn(false);
+      onSyncStateChange?.(false);
     }
   };
 
@@ -543,21 +557,45 @@ export function WalletAuthGate({
                   </button>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  disabled={connecting}
-                  onClick={() => void handlePrimaryConnectClick()}
-                  className="w-full min-h-[42px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
-                >
-                  {connecting ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Wallet className="w-4 h-4" />
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    disabled={connecting}
+                    onClick={() => void handlePrimaryConnectClick()}
+                    className="w-full min-h-[42px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                  >
+                    {connecting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Wallet className="w-4 h-4" />
+                    )}
+                    <span>
+                      {connecting ? "Connecting..." : "Connect Phantom / Solflare"}
+                    </span>
+                  </button>
+                  {typeof window !== "undefined" && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <a
+                        href={`https://phantom.app/ul/browse/${encodeURIComponent(window.location.href)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[34px] px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] dark:border-white/[0.08] text-[11px] font-medium dark:text-[#D4D4D8] inline-flex items-center justify-center gap-1.5"
+                      >
+                        <span>Open in Phantom</span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
+                      <a
+                        href={`https://solflare.com/ul/v1/browse/${encodeURIComponent(window.location.href)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[34px] px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] dark:border-white/[0.08] text-[11px] font-medium dark:text-[#D4D4D8] inline-flex items-center justify-center gap-1.5"
+                      >
+                        <span>Open in Solflare</span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
+                    </div>
                   )}
-                  <span>
-                    {connecting ? "Connecting..." : "Connect Phantom / Solflare"}
-                  </span>
-                </button>
+                </div>
               )}
 
               {walletNotice && (
@@ -629,32 +667,79 @@ export function WalletAuthGate({
 
         {/* Step 3: Google Auth for Private Database + Local Mode fallback */}
         <div className="rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.08] p-4 space-y-2.5">
-          <div className="text-xs font-semibold text-slate-900 dark:text-white">
-            3. Cloud Sync or Local Mode
-          </div>
-          <p className="text-[11px] text-slate-500 dark:text-[#8E8E98] leading-relaxed">
-            Sign in with Google to save paper trades and drafts to Firebase, or keep chatting in Local Paper Mode.
-          </p>
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            disabled={signingIn}
-            className="w-full min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center justify-center gap-2 active:scale-[0.99] transition-all disabled:opacity-50"
-          >
-            {signingIn && <Loader2 className="w-4 h-4 animate-spin" />}
-            <span>
-              {signingIn
-                ? "Syncing workspace..."
-                : "Continue with Google Sync"}
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-slate-900 dark:text-white">
+              3. Cloud Sync or Local Mode
             </span>
-          </button>
-          <button
-            type="button"
-            onClick={handleContinueLocalMode}
-            className="w-full min-h-[40px] px-4 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 dark:bg-[#0E0E12] dark:hover:bg-white/[0.08] dark:border-white/[0.1] dark:text-[#D4D4D8] text-xs font-medium transition-colors"
-          >
-            Save &amp; Continue in Local Mode
-          </button>
+            {firebaseUser && (
+              <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium truncate max-w-[200px]">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {firebaseUser.email || "Signed in"}
+                </span>
+              </span>
+            )}
+          </div>
+          {firebaseUser ? (
+            <>
+              <p className="text-[11px] text-slate-500 dark:text-[#8E8E98] leading-relaxed">
+                Signed in as {firebaseUser.email || firebaseUser.uid}. Save your Solana focus and linked wallet to Firebase, or switch accounts.
+              </p>
+              <button
+                type="button"
+                onClick={handleGoogleSignIn}
+                disabled={signingIn}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center justify-center gap-2 active:scale-[0.99] transition-all disabled:opacity-50"
+              >
+                {signingIn && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>
+                  {signingIn
+                    ? "Syncing workspace..."
+                    : "Save & Sync Preferences"}
+                </span>
+              </button>
+              {onSignOut && (
+                <button
+                  type="button"
+                  disabled={signingIn}
+                  onClick={async () => {
+                    await onSignOut();
+                    onClose();
+                  }}
+                  className="w-full min-h-[40px] px-4 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 dark:bg-[#0E0E12] dark:hover:bg-white/[0.08] dark:border-white/[0.1] dark:text-[#D4D4D8] text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out to Local Mode</span>
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <p className="text-[11px] text-slate-500 dark:text-[#8E8E98] leading-relaxed">
+                Sign in with Google to save paper trades and drafts to Firebase, or keep chatting in Local Paper Mode.
+              </p>
+              <button
+                type="button"
+                onClick={handleGoogleSignIn}
+                disabled={signingIn}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center justify-center gap-2 active:scale-[0.99] transition-all disabled:opacity-50"
+              >
+                {signingIn && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>
+                  {signingIn
+                    ? "Syncing workspace..."
+                    : "Continue with Google Sync"}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleContinueLocalMode}
+                className="w-full min-h-[40px] px-4 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 dark:bg-[#0E0E12] dark:hover:bg-white/[0.08] dark:border-white/[0.1] dark:text-[#D4D4D8] text-xs font-medium transition-colors"
+              >
+                Save &amp; Continue in Local Mode
+              </button>
+            </>
+          )}
         </div>
 
         {error && (

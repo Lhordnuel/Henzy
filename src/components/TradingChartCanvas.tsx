@@ -2319,7 +2319,7 @@ export function TradingChartCanvas({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 max-w-full overflow-x-auto no-scrollbar shrink-0">
           <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
             <button
               type="button"
@@ -2441,8 +2441,8 @@ export function TradingChartCanvas({
 
       {/* Chart Workspace Body */}
       <div
-        className={`flex-1 flex flex-col sm:flex-row relative ${
-          compact ? "min-h-[225px]" : "min-h-[340px]"
+        className={`flex-1 min-h-0 flex flex-col sm:flex-row relative ${
+          compact ? "min-h-[210px]" : "min-h-[210px] sm:min-h-[340px]"
         }`}
       >
         {/* Full Drawing Rail */}
@@ -2534,8 +2534,8 @@ export function TradingChartCanvas({
 
         {/* Lightweight-Charts Host + Synced SVG Overlay */}
         <div
-          className={`flex-1 min-w-0 relative bg-white dark:bg-black select-none ${
-            compact ? "h-[240px]" : "min-h-[360px]"
+          className={`flex-1 min-w-0 min-h-0 relative bg-white dark:bg-black select-none ${
+            compact ? "h-[240px]" : "min-h-[220px] sm:min-h-[360px]"
           } ${
             activeTool !== "cursor"
               ? "cursor-crosshair"
@@ -2548,7 +2548,7 @@ export function TradingChartCanvas({
           <div
             ref={hostRef}
             className={`w-full h-full ${
-              compact ? "min-h-[240px]" : "min-h-[360px]"
+              compact ? "min-h-[240px]" : "min-h-[220px] sm:min-h-[360px]"
             }`}
           />
 

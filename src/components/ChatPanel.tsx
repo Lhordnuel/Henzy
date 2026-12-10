@@ -21,7 +21,10 @@ interface ChatPanelProps {
   streamingText: string;
   toolStatus: string | null;
   isSending: boolean;
-  onSendMessage: (text: string) => void;
+  onSendMessage: (
+    text: string,
+    options?: { retryErrorId?: string }
+  ) => void;
   onClearChat: () => void;
   onOpenOpportunity?: (opp: ProactiveOpportunityMeta) => void;
   onScanOpportunities?: () => void;
@@ -114,6 +117,33 @@ function formatInlineSegments(
     }
     return <span key={idx}>{part}</span>;
   });
+}
+
+function dedupeDisplayError(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.length >= 20) {
+    const half = Math.floor(trimmed.length / 2);
+    const first = trimmed.slice(0, half).trim();
+    const second = trimmed.slice(half).trim();
+    if (first === second) return first;
+  }
+  const parts = trimmed
+    .split(/(?<=[.!?])\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length > 1) {
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const part of parts) {
+      if (!seen.has(part)) {
+        seen.add(part);
+        unique.push(part);
+      }
+    }
+    return unique.join(" ");
+  }
+  return trimmed;
 }
 
 function FormattedMessageText({
@@ -300,11 +330,22 @@ export function ChatPanel({
             </div>
           )}
 
-          {messages.map((msg) => {
+          {messages.map((msg, idx) => {
             const isUser = msg.role === "user";
             const readableTools = msg.toolCalls
               ? Array.from(new Set(msg.toolCalls)).map(formatToolLabel)
               : [];
+            const displayText =
+              !isUser && msg.isError ? dedupeDisplayError(msg.text) : msg.text;
+            let retryPrompt: string | null = null;
+            if (!isUser && msg.isError) {
+              for (let j = idx - 1; j >= 0; j--) {
+                if (messages[j].role === "user") {
+                  retryPrompt = messages[j].text;
+                  break;
+                }
+              }
+            }
 
             return (
               <motion.div
@@ -329,7 +370,23 @@ export function ChatPanel({
                     </div>
                   )}
 
-                  <FormattedMessageText text={msg.text} isUser={isUser} />
+                  <FormattedMessageText text={displayText} isUser={isUser} />
+
+                  {!isUser && msg.isError && retryPrompt && (
+                    <div className="mt-2.5">
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={() =>
+                          onSendMessage(retryPrompt, { retryErrorId: msg.id })
+                        }
+                        className="min-h-[30px] px-3 rounded-lg bg-white hover:bg-red-100/70 dark:bg-black/60 dark:hover:bg-black border border-red-300 dark:border-red-500/35 text-xs font-semibold text-red-800 dark:text-red-200 inline-flex items-center gap-1.5 transition-colors disabled:opacity-40 whitespace-nowrap"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Retry</span>
+                      </button>
+                    </div>
+                  )}
 
                   {!isUser && msg.proactive && onOpenOpportunity && (
                     <div className="mt-3">

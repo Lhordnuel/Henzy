@@ -79,6 +79,7 @@ export function TokenAuditDrawer({
   const [liveSpotPrice, setLiveSpotPrice] = useState<number>(
     target.priceUsd && target.priceUsd > 0 ? target.priceUsd : 0
   );
+  const [spotFlash, setSpotFlash] = useState<"up" | "down" | null>(null);
   const [copiedMint, setCopiedMint] = useState(false);
 
   // Paper swap state
@@ -99,8 +100,8 @@ export function TokenAuditDrawer({
   const [orderNotice, setOrderNotice] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<string | null>(null);
 
-  const refreshPortfolio = useCallback(() => {
-    getLivePaperPortfolio()
+  const refreshPortfolio = useCallback((liveMintPrices?: Record<string, number>) => {
+    getLivePaperPortfolio(liveMintPrices)
       .then(setPortfolioSnap)
       .catch(() => {});
   }, []);
@@ -111,6 +112,34 @@ export function TokenAuditDrawer({
     window.addEventListener("henzy-state-updated", onState);
     return () => window.removeEventListener("henzy-state-updated", onState);
   }, [refreshPortfolio]);
+
+  useEffect(() => {
+    let flashTimer: number | undefined;
+    const onLivePrices = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{ pricesByMint?: Record<string, number> }>
+      ).detail;
+      const pricesByMint = detail?.pricesByMint;
+      if (!pricesByMint) return;
+      if (resolvedMint && pricesByMint[resolvedMint] > 0) {
+        const nextPx = pricesByMint[resolvedMint];
+        setLiveSpotPrice((prevPx) => {
+          if (prevPx > 0 && Math.abs(nextPx - prevPx) / prevPx >= 1e-6) {
+            setSpotFlash(nextPx > prevPx ? "up" : "down");
+            if (flashTimer) window.clearTimeout(flashTimer);
+            flashTimer = window.setTimeout(() => setSpotFlash(null), 850);
+          }
+          return nextPx;
+        });
+      }
+      refreshPortfolio(pricesByMint);
+    };
+    window.addEventListener("henzy-live-prices", onLivePrices);
+    return () => {
+      window.removeEventListener("henzy-live-prices", onLivePrices);
+      if (flashTimer) window.clearTimeout(flashTimer);
+    };
+  }, [resolvedMint, refreshPortfolio]);
 
   // Reset drawer when inspected token changes
   useEffect(() => {
@@ -275,7 +304,15 @@ export function TokenAuditDrawer({
             </div>
             <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] text-slate-500 dark:text-[#71717A] tabular-nums">
               {liveSpotPrice > 0 && (
-                <span className="font-mono font-semibold text-slate-900 dark:text-[#E4E4E7]">
+                <span
+                  className={`font-mono font-semibold px-1 py-0.5 rounded transition-colors duration-200 ${
+                    spotFlash === "up"
+                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                      : spotFlash === "down"
+                        ? "bg-red-500/15 text-red-600 dark:text-red-300"
+                        : "text-slate-900 dark:text-[#E4E4E7]"
+                  }`}
+                >
                   {formatPriceUsd(liveSpotPrice)}
                 </span>
               )}
@@ -315,6 +352,8 @@ export function TokenAuditDrawer({
               onClick={() =>
                 onOpenChart({
                   mint: resolvedMint || undefined,
+                  pairAddress: target.launchItem?.pairAddress,
+                  launchItem: target.launchItem,
                   coinId: activeCoinId,
                   symbol: activeSymbol,
                   name: activeName,
@@ -409,6 +448,8 @@ export function TokenAuditDrawer({
                 name,
                 coinId: coinId || normalizeCoinId(symbol),
                 mint,
+                pairAddress: target.launchItem?.pairAddress,
+                launchItem: target.launchItem,
                 priceUsd,
               });
             }}

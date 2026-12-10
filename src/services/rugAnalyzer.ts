@@ -242,9 +242,10 @@ async function fetchLaunchesDirectFromDexScreener(): Promise<SolanaLaunchItem[]>
     info?: { imageUrl?: string };
   }
 
-  const [profilesRes, boostsRes] = await Promise.all([
+  const [profilesRes, boostsRes, gtNewRes] = await Promise.all([
     fetch("https://api.dexscreener.com/token-profiles/latest/v1").catch(() => null),
     fetch("https://api.dexscreener.com/token-boosts/latest/v1").catch(() => null),
+    fetch("https://api.geckoterminal.com/api/v2/networks/solana/new_pools?include=base_token").catch(() => null),
   ]);
 
   const profiles =
@@ -316,11 +317,13 @@ async function fetchLaunchesDirectFromDexScreener(): Promise<SolanaLaunchItem[]>
   }
 
   const items: SolanaLaunchItem[] = [];
+  const seenMints = new Set<string>();
   for (const [mint, pair] of bestByMint.entries()) {
     if (Number(pair.priceUsd || 0) <= 0) continue;
+    seenMints.add(mint);
     const meta = metaByMint.get(mint);
     const pairAgeHours = pair.pairCreatedAt
-      ? Number(Math.max(0, (now - pair.pairCreatedAt) / 3_600_000).toFixed(1))
+      ? Number(Math.max(0, (now - pair.pairCreatedAt) / 3_600_000).toFixed(2))
       : null;
     items.push({
       mint,
@@ -360,16 +363,120 @@ async function fetchLaunchesDirectFromDexScreener(): Promise<SolanaLaunchItem[]>
     });
   }
 
+  // Merge live GeckoTerminal new_pools into browser fallback as well
+  if (gtNewRes && gtNewRes.ok) {
+    interface BrowserGtPools {
+      data?: Array<{
+        attributes?: {
+          address?: string;
+          name?: string;
+          pool_created_at?: string;
+          base_token_price_usd?: string;
+          reserve_in_usd?: string;
+          fdv_usd?: string;
+          market_cap_usd?: string;
+          volume_usd?: { h1?: string; h24?: string };
+          price_change_percentage?: { m5?: string; h1?: string; h6?: string; h24?: string };
+          transactions?: {
+            m5?: { buys?: number; sells?: number };
+            h1?: { buys?: number; sells?: number };
+            h24?: { buys?: number; sells?: number };
+          };
+        };
+        relationships?: {
+          base_token?: { data?: { id?: string } };
+          dex?: { data?: { id?: string } };
+        };
+      }>;
+      included?: Array<{
+        id?: string;
+        attributes?: { address?: string; symbol?: string; name?: string; image_url?: string };
+      }>;
+    }
+    const gtPayload = (await gtNewRes.json().catch(() => null)) as BrowserGtPools | null;
+    if (gtPayload?.data) {
+      const tokenMap = new Map<
+        string,
+        { address?: string; symbol?: string; name?: string; image_url?: string }
+      >();
+      for (const inc of gtPayload.included ?? []) {
+        if (inc.id && inc.attributes) tokenMap.set(inc.id, inc.attributes);
+      }
+      for (const pool of gtPayload.data) {
+        if (items.length >= 40) break;
+        const attr = pool.attributes;
+        if (!attr) continue;
+        const tokenId = pool.relationships?.base_token?.data?.id || "";
+        const tokenMeta = tokenMap.get(tokenId);
+        const mint = tokenMeta?.address || tokenId.replace(/^solana_/, "");
+        const priceUsd = Number(attr.base_token_price_usd || 0);
+        if (!isValidSolanaMintFormat(mint) || seenMints.has(mint) || priceUsd <= 0) {
+          continue;
+        }
+        seenMints.add(mint);
+        const createdMs = attr.pool_created_at ? Date.parse(attr.pool_created_at) : NaN;
+        const pairAgeHours = Number.isFinite(createdMs)
+          ? Number(Math.max(0, (now - createdMs) / 3_600_000).toFixed(2))
+          : null;
+        const pairSym = (
+          tokenMeta?.symbol ||
+          (attr.name || "").split("/")[0]?.trim() ||
+          mint.slice(0, 4)
+        ).toUpperCase();
+        items.push({
+          mint,
+          symbol: pairSym,
+          name: tokenMeta?.name || pairSym,
+          dexId: pool.relationships?.dex?.data?.id || "solana-dex",
+          pairAddress: attr.address || "",
+          priceUsd,
+          liquidityUsd: Number(attr.reserve_in_usd || 0),
+          fdvUsd: Number(attr.fdv_usd || 0),
+          marketCapUsd: Number(attr.market_cap_usd || attr.fdv_usd || 0),
+          volume24hUsd: Number(attr.volume_usd?.h24 || 0),
+          volume1hUsd: Number(attr.volume_usd?.h1 || 0),
+          priceChange5m: Number(attr.price_change_percentage?.m5 || 0),
+          priceChange1h: Number(attr.price_change_percentage?.h1 || 0),
+          priceChange6h: Number(attr.price_change_percentage?.h6 || 0),
+          priceChange24h: Number(attr.price_change_percentage?.h24 || 0),
+          txns5m: {
+            buys: Number(attr.transactions?.m5?.buys ?? 0),
+            sells: Number(attr.transactions?.m5?.sells ?? 0),
+          },
+          txns1h: {
+            buys: Number(attr.transactions?.h1?.buys ?? 0),
+            sells: Number(attr.transactions?.h1?.sells ?? 0),
+          },
+          txns24h: {
+            buys: Number(attr.transactions?.h24?.buys ?? 0),
+            sells: Number(attr.transactions?.h24?.sells ?? 0),
+          },
+          pairAgeHours,
+          pairCreatedAt: Number.isFinite(createdMs) ? createdMs : null,
+          boostsCount: 0,
+          isNewLaunch: pairAgeHours !== null ? pairAgeHours <= 48 : true,
+          isBoosted: false,
+          iconUrl: tokenMeta?.image_url,
+        });
+      }
+    }
+  }
+
   return items.sort((a, b) => b.volume24hUsd - a.volume24hUsd);
 }
 
-export async function fetchSolanaNewLaunches(): Promise<{
+export async function fetchSolanaNewLaunches(options?: {
+  forceFresh?: boolean;
+}): Promise<{
   items: SolanaLaunchItem[];
   fetchedAt: string;
   cached: boolean;
 }> {
   try {
-    const res = await fetch("/api/solana/launches");
+    const url = options?.forceFresh
+      ? "/api/solana/launches?fresh=1"
+      : "/api/solana/launches";
+    const res = await fetch(url, { cache: "no-store" });
     const ct = res.headers.get("content-type") || "";
     if (res.ok && ct.includes("application/json")) {
       const payload = (await res.json()) as {
@@ -401,6 +508,152 @@ export async function fetchSolanaNewLaunches(): Promise<{
   throw new Error(
     "Unable to load live Solana DEX pairs from /api/solana/launches or DexScreener."
   );
+}
+
+export interface SolanaLivePriceTick {
+  mint: string;
+  pairAddress: string;
+  priceUsd: number;
+  liquidityUsd: number;
+  fdvUsd: number;
+  marketCapUsd: number;
+  volume24hUsd: number;
+  volume1hUsd: number;
+  priceChange5m: number;
+  priceChange1h: number;
+  priceChange6h: number;
+  priceChange24h: number;
+  txns5m: { buys: number; sells: number };
+  txns1h: { buys: number; sells: number };
+  txns24h: { buys: number; sells: number };
+  pairAgeHours: number | null;
+}
+
+export async function fetchSolanaLivePrices(
+  rawMints: string[],
+  options?: { forceFresh?: boolean }
+): Promise<{
+  prices: Record<string, SolanaLivePriceTick>;
+  fetchedAt: string;
+  cached: boolean;
+}> {
+  const cleanMints = Array.from(
+    new Set(
+      rawMints
+        .map((m) => m.trim())
+        .filter((m) => isValidSolanaMintFormat(m))
+    )
+  ).slice(0, 30);
+
+  if (cleanMints.length === 0) {
+    return { prices: {}, fetchedAt: new Date().toISOString(), cached: false };
+  }
+
+  try {
+    const qs = new URLSearchParams({ mints: cleanMints.join(",") });
+    if (options?.forceFresh) qs.set("fresh", "1");
+    const res = await fetch(`/api/solana/prices?${qs.toString()}`, {
+      cache: "no-store",
+    });
+    const ct = res.headers.get("content-type") || "";
+    if (res.ok && ct.includes("application/json")) {
+      const payload = (await res.json()) as {
+        prices?: Record<string, SolanaLivePriceTick>;
+        fetchedAt?: string;
+        cached?: boolean;
+      };
+      if (payload.prices && Object.keys(payload.prices).length > 0) {
+        return {
+          prices: payload.prices,
+          fetchedAt: payload.fetchedAt || new Date().toISOString(),
+          cached: Boolean(payload.cached),
+        };
+      }
+    }
+  } catch {
+    // Fall through to direct browser DexScreener batch fallback
+  }
+
+  interface BrowserDexPairTick {
+    chainId?: string;
+    pairAddress?: string;
+    baseToken?: { address?: string };
+    priceUsd?: string;
+    liquidity?: { usd?: number };
+    fdv?: number;
+    marketCap?: number;
+    volume?: { h24?: number; h1?: number };
+    priceChange?: { m5?: number; h1?: number; h6?: number; h24?: number };
+    txns?: {
+      m5?: { buys?: number; sells?: number };
+      h1?: { buys?: number; sells?: number };
+      h24?: { buys?: number; sells?: number };
+    };
+    pairCreatedAt?: number;
+  }
+
+  const prices: Record<string, SolanaLivePriceTick> = {};
+  const now = Date.now();
+  try {
+    const batchRes = await fetch(
+      `https://api.dexscreener.com/tokens/v1/solana/${cleanMints.join(",")}`
+    );
+    if (batchRes.ok) {
+      const payload = await batchRes.json().catch(() => null);
+      const pairs = Array.isArray(payload)
+        ? (payload as BrowserDexPairTick[])
+        : Array.isArray((payload as { pairs?: BrowserDexPairTick[] } | null)?.pairs)
+          ? (payload as { pairs: BrowserDexPairTick[] }).pairs
+          : [];
+      const bestByMint = new Map<string, BrowserDexPairTick>();
+      for (const p of pairs) {
+        if (p.chainId !== "solana" || !p.baseToken?.address) continue;
+        const mint = p.baseToken.address;
+        const prev = bestByMint.get(mint);
+        if (!prev || Number(p.liquidity?.usd ?? 0) > Number(prev.liquidity?.usd ?? -1)) {
+          bestByMint.set(mint, p);
+        }
+      }
+      for (const [mint, pair] of bestByMint.entries()) {
+        const px = Number(pair.priceUsd || 0);
+        if (px <= 0) continue;
+        const pairAgeHours = pair.pairCreatedAt
+          ? Number(Math.max(0, (now - pair.pairCreatedAt) / 3_600_000).toFixed(2))
+          : null;
+        prices[mint] = {
+          mint,
+          pairAddress: pair.pairAddress || "",
+          priceUsd: px,
+          liquidityUsd: Number(pair.liquidity?.usd ?? 0),
+          fdvUsd: Number(pair.fdv ?? 0),
+          marketCapUsd: Number(pair.marketCap ?? pair.fdv ?? 0),
+          volume24hUsd: Number(pair.volume?.h24 ?? 0),
+          volume1hUsd: Number(pair.volume?.h1 ?? 0),
+          priceChange5m: Number(pair.priceChange?.m5 ?? 0),
+          priceChange1h: Number(pair.priceChange?.h1 ?? 0),
+          priceChange6h: Number(pair.priceChange?.h6 ?? 0),
+          priceChange24h: Number(pair.priceChange?.h24 ?? 0),
+          txns5m: {
+            buys: Number(pair.txns?.m5?.buys ?? 0),
+            sells: Number(pair.txns?.m5?.sells ?? 0),
+          },
+          txns1h: {
+            buys: Number(pair.txns?.h1?.buys ?? 0),
+            sells: Number(pair.txns?.h1?.sells ?? 0),
+          },
+          txns24h: {
+            buys: Number(pair.txns?.h24?.buys ?? 0),
+            sells: Number(pair.txns?.h24?.sells ?? 0),
+          },
+          pairAgeHours,
+        };
+      }
+    }
+  } catch {
+    // ignore browser fallback failure
+  }
+
+  return { prices, fetchedAt: new Date(now).toISOString(), cached: false };
 }
 
 export async function fetchGeminiHealth(

@@ -152,11 +152,38 @@ function sliceHistorySafely(
   return start < history.length ? history.slice(start) : history.slice(-1);
 }
 
+function dedupeErrorText(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.length >= 20) {
+    const half = Math.floor(trimmed.length / 2);
+    const first = trimmed.slice(0, half).trim();
+    const second = trimmed.slice(half).trim();
+    if (first === second) return first;
+  }
+  const parts = trimmed
+    .split(/(?<=[.!?])\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length > 1) {
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const part of parts) {
+      if (!seen.has(part)) {
+        seen.add(part);
+        unique.push(part);
+      }
+    }
+    return unique.join(" ");
+  }
+  return trimmed;
+}
+
 function extractReadableError(raw: string, status: number): string {
   const trimmed = raw.trim();
   if (!trimmed) return `Gemini API request failed (${status}).`;
   if (trimmed.startsWith("<")) {
-    return `Server returned HTML instead of API stream (${status}). Ensure Cloudflare Pages Functions (/functions/api) are deployed.`;
+    return `Server returned HTML instead of API stream (${status}). Ensure Cloudflare Worker backend is deployed.`;
   }
   try {
     const parsed = JSON.parse(trimmed) as {
@@ -164,22 +191,22 @@ function extractReadableError(raw: string, status: number): string {
       message?: string;
     };
     if (typeof parsed.error === "string" && parsed.error.trim()) {
-      return parsed.error.trim();
+      return dedupeErrorText(parsed.error.trim());
     }
     if (
       parsed.error &&
       typeof parsed.error === "object" &&
       typeof parsed.error.message === "string"
     ) {
-      return parsed.error.message.trim();
+      return dedupeErrorText(parsed.error.message.trim());
     }
     if (typeof parsed.message === "string" && parsed.message.trim()) {
-      return parsed.message.trim();
+      return dedupeErrorText(parsed.message.trim());
     }
   } catch {
     // not JSON
   }
-  return trimmed.slice(0, 300);
+  return dedupeErrorText(trimmed.slice(0, 300));
 }
 
 async function runSingleStreamPass(
@@ -280,7 +307,7 @@ async function runSingleStreamPass(
     } else if (eventName === "error") {
       throw new Error(
         typeof parsed.message === "string"
-          ? parsed.message
+          ? dedupeErrorText(parsed.message)
           : "Gemini streaming error"
       );
     }

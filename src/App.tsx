@@ -49,6 +49,7 @@ import {
 } from "./context/ThemeContext";
 import {
   auth,
+  checkGoogleRedirectResult,
   signOutFirebase,
   testFirestoreConnection,
 } from "./lib/firebase";
@@ -108,6 +109,33 @@ import type {
 } from "./types/henzy";
 
 type AppView = "landing" | "onboarding" | "workspace";
+
+function dedupeClientError(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.length >= 20) {
+    const half = Math.floor(trimmed.length / 2);
+    const first = trimmed.slice(0, half).trim();
+    const second = trimmed.slice(half).trim();
+    if (first === second) return first;
+  }
+  const parts = trimmed
+    .split(/(?<=[.!?])\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length > 1) {
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const part of parts) {
+      if (!seen.has(part)) {
+        seen.add(part);
+        unique.push(part);
+      }
+    }
+    return unique.join(" ");
+  }
+  return trimmed;
+}
 
 function HenzyWorkspace({
   firebaseUser,
@@ -217,15 +245,23 @@ function HenzyWorkspace({
   const [streamingText, setStreamingText] = useState("");
   const [toolStatus, setToolStatus] = useState<string | null>(null);
 
-  const refreshPortfolioLive = useCallback(async () => {
-    setRefreshingPortfolio(true);
-    try {
-      const snap = await getLivePaperPortfolio();
-      setPortfolio(snap);
-    } finally {
-      setRefreshingPortfolio(false);
-    }
-  }, []);
+  const refreshPortfolioLive = useCallback(
+    async (liveMintPrices?: Record<string, number>) => {
+      const isBackgroundTick = Boolean(liveMintPrices);
+      if (!isBackgroundTick) {
+        setRefreshingPortfolio(true);
+      }
+      try {
+        const snap = await getLivePaperPortfolio(liveMintPrices);
+        setPortfolio(snap);
+      } finally {
+        if (!isBackgroundTick) {
+          setRefreshingPortfolio(false);
+        }
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     const syncState = () => {
@@ -458,23 +494,31 @@ function HenzyWorkspace({
     void handleSendMessage(prompt);
   };
 
-  const handleSendMessage = async (text: string) => {
+  const handleSendMessage = async (
+    text: string,
+    options?: { retryErrorId?: string }
+  ) => {
     const trimmed = text.trim();
     if (!trimmed || isSending) return;
 
     setChatOpen(true);
     setRightFocus("chat");
 
-    const userMsg: ChatMessage = {
-      id: `msg_u_${Date.now()}`,
-      role: "user",
-      text: trimmed,
-      timestamp: new Date().toISOString(),
-    };
+    let baseMessages = messages;
+    if (options?.retryErrorId) {
+      baseMessages = messages.filter((m) => m.id !== options.retryErrorId);
+    } else {
+      const userMsg: ChatMessage = {
+        id: `msg_u_${Date.now()}`,
+        role: "user",
+        text: trimmed,
+        timestamp: new Date().toISOString(),
+      };
+      baseMessages = [...messages, userMsg];
+    }
 
-    const nextMessages = [...messages, userMsg];
-    setMessages(nextMessages);
-    saveChatMessages(nextMessages);
+    setMessages(baseMessages);
+    saveChatMessages(baseMessages);
 
     setIsSending(true);
     setStreamingText("");
@@ -510,14 +554,15 @@ function HenzyWorkspace({
         toolCalls: result.toolsInvoked,
       };
 
-      const finalMessages = [...nextMessages, assistantMsg];
+      const finalMessages = [...baseMessages, assistantMsg];
       setMessages(finalMessages);
       saveChatMessages(finalMessages);
       setGeminiHistory(result.updatedHistory);
       void learnFromConversation(finalMessages);
     } catch (err) {
-      const errMessage =
-        err instanceof Error ? err.message : "Failed to reach Henzy.";
+      const errMessage = dedupeClientError(
+        err instanceof Error ? err.message : "Failed to reach Henzy."
+      );
       const errorMsg: ChatMessage = {
         id: `msg_e_${Date.now()}`,
         role: "henzy",
@@ -525,7 +570,7 @@ function HenzyWorkspace({
         timestamp: new Date().toISOString(),
         isError: true,
       };
-      const finalMessages = [...nextMessages, errorMsg];
+      const finalMessages = [...baseMessages, errorMsg];
       setMessages(finalMessages);
       saveChatMessages(finalMessages);
     } finally {
@@ -660,10 +705,10 @@ function HenzyWorkspace({
               onClick={onSignOut}
               title={firebaseUser.email || "Sign out"}
               aria-label="Sign out"
-              className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-xs text-slate-600 hover:text-slate-900 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] dark:border-white/[0.08] dark:text-[#A1A1AA] dark:hover:text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              className="min-h-[34px] px-2 sm:px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-xs text-slate-600 hover:text-slate-900 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] dark:border-white/[0.08] dark:text-[#A1A1AA] dark:hover:text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">Sign out</span>
+              <span className="hidden sm:inline">Sign out</span>
             </button>
           ) : (
             <button
@@ -672,7 +717,7 @@ function HenzyWorkspace({
               className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-xs text-slate-700 hover:text-slate-900 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] dark:border-white/[0.1] dark:text-[#E4E4E7] flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <LogIn className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">Sync</span>
+              <span>Sync</span>
             </button>
           )}
 
@@ -1107,6 +1152,7 @@ function HenzyShell() {
   const [authReady, setAuthReady] = useState(false);
   const [view, setView] = useState<AppView>("workspace");
   const [showAuthGate, setShowAuthGate] = useState(false);
+  const authGateSyncingRef = useRef(false);
 
   useEffect(() => {
     if (connected && publicKey) {
@@ -1120,24 +1166,33 @@ function HenzyShell() {
 
   useEffect(() => {
     void testFirestoreConnection();
+    void checkGoogleRedirectResult().then((redirectUser) => {
+      if (redirectUser) {
+        const cur = loadOnboarding();
+        if (!cur.completed) {
+          saveOnboarding({ ...cur, completed: true });
+        }
+      }
+    });
 
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
         saveLocalMode(false);
         setFirestoreActiveUser(user.uid);
-        try {
-          await ensureUserProfile({
-            uid: user.uid,
-            email: user.email || `${user.uid}@users.henzy.app`,
-            onboarding: loadOnboarding(),
-          });
-          await syncLocalFromFirestore(user.uid);
-        } catch {
-          // Handled cleanly inside firestoreSync/ErrorBoundary
+        if (!authGateSyncingRef.current) {
+          try {
+            await ensureUserProfile({
+              uid: user.uid,
+              email: user.email || `${user.uid}@users.henzy.app`,
+              onboarding: loadOnboarding(),
+            });
+            await syncLocalFromFirestore(user.uid);
+          } catch {
+            // Handled cleanly inside firestoreSync/ErrorBoundary
+          }
+          setView("workspace");
         }
-        setShowAuthGate(false);
-        setView("workspace");
       } else {
         setFirestoreActiveUser(null);
         if (!loadLocalMode()) {
@@ -1198,6 +1253,11 @@ function HenzyShell() {
         {showAuthGate && (
           <WalletAuthGate
             required={false}
+            firebaseUser={firebaseUser}
+            onSignOut={handleSignOut}
+            onSyncStateChange={(syncing) => {
+              authGateSyncingRef.current = syncing;
+            }}
             onClose={() => setShowAuthGate(false)}
             onAuthenticated={() => {
               setShowAuthGate(false);

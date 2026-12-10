@@ -1,9 +1,13 @@
-import type { CoinMarketItem, SolanaRadarItem } from "../types/henzy";
+import type {
+  CoinMarketItem,
+  SolanaLaunchItem,
+  SolanaRadarItem,
+} from "../types/henzy";
 
 const COINGECKO_BASE = "https://api.coingecko.com/api/v3";
 const PRICE_CACHE_KEY = "henzy_price_cache_v1";
 const ENDPOINT_CACHE_KEY = "henzy_cg_endpoint_cache_v1";
-const CACHE_TTL_MS = 60_000;
+const CACHE_TTL_MS = 15_000;
 const STALE_THRESHOLD_MS = 5 * 60 * 1000;
 
 const TICKER_TO_ID: Record<string, string> = {
@@ -261,7 +265,9 @@ export async function fetchSolanaTokensBatchPrices(mints: string[]): Promise<{
   }
 }
 
-export async function fetchSolanaRadarData(): Promise<{
+export async function fetchSolanaRadarData(options?: {
+  forceFresh?: boolean;
+}): Promise<{
   source: string;
   fetched_at: string;
   items: SolanaRadarItem[];
@@ -303,9 +309,10 @@ export async function fetchSolanaRadarData(): Promise<{
   const [trendingRes, solCategoryRes, coreRes] = await Promise.all([
     fetchTrendingCoins().catch(() => null),
     fetchCoinGeckoJson<RawCgMarket[]>(
-      `/coins/markets?vs_currency=usd&category=solana-ecosystem&order=volume_desc&per_page=15&page=1&price_change_percentage=24h`
+      `/coins/markets?vs_currency=usd&category=solana-ecosystem&order=volume_desc&per_page=15&page=1&price_change_percentage=24h`,
+      { forceFresh: options?.forceFresh }
     ).catch(() => null),
-    fetchCoinMarketData(CORE_SOLANA_IDS).catch(() => null),
+    fetchCoinMarketData(CORE_SOLANA_IDS, { forceFresh: options?.forceFresh }).catch(() => null),
   ]);
 
   const byId = new Map<string, SolanaRadarItem>();
@@ -461,14 +468,17 @@ function updateCachedPrices(items: CoinMarketItem[], fetchedAtIso: string) {
   }
 }
 
-async function fetchCoinGeckoJson<T>(endpoint: string): Promise<{ data: T; fetchedAt: number; isStale: boolean }> {
+async function fetchCoinGeckoJson<T>(
+  endpoint: string,
+  options?: { forceFresh?: boolean }
+): Promise<{ data: T; fetchedAt: number; isStale: boolean }> {
   const now = Date.now();
   const cached =
     (memoryCache.get(endpoint) as CacheEntry<T> | undefined) ??
     readPersistentEndpointCache<T>(endpoint) ??
     undefined;
 
-  if (cached && now - cached.fetchedAt < CACHE_TTL_MS) {
+  if (!options?.forceFresh && cached && now - cached.fetchedAt < CACHE_TTL_MS) {
     memoryCache.set(endpoint, cached);
     return {
       data: cached.data,
@@ -552,7 +562,10 @@ async function fetchCoinGeckoJson<T>(endpoint: string): Promise<{ data: T; fetch
   return task;
 }
 
-export async function fetchCoinMarketData(rawIds: string[]): Promise<{
+export async function fetchCoinMarketData(
+  rawIds: string[],
+  options?: { forceFresh?: boolean }
+): Promise<{
   source: string;
   fetched_at: string;
   is_stale: boolean;
@@ -583,7 +596,10 @@ export async function fetchCoinMarketData(rawIds: string[]): Promise<{
     price_change_percentage_24h: number | null;
   }
 
-  const { data, fetchedAt, isStale } = await fetchCoinGeckoJson<RawCgMarket[]>(endpoint);
+  const { data, fetchedAt, isStale } = await fetchCoinGeckoJson<RawCgMarket[]>(
+    endpoint,
+    { forceFresh: options?.forceFresh }
+  );
   const fetchedAtIso = new Date(fetchedAt).toISOString();
 
   const coins: CoinMarketItem[] = data.map((row) => ({
@@ -705,12 +721,200 @@ const lastGoodOhlcCache = new Map<
   }
 >();
 
+export function buildDexPoolCurveCandles(params: {
+  priceUsd: number;
+  priceChange24h?: number;
+  priceChange6h?: number;
+  priceChange1h?: number;
+  priceChange5m?: number;
+  volume24hUsd?: number;
+  volume1hUsd?: number;
+}): OhlcCandle[] {
+  const pNow = params.priceUsd;
+  if (!Number.isFinite(pNow) || pNow <= 0) return [];
+  const now = Date.now();
+  const calcPrev = (pct?: number) => {
+    const val = Number(pct ?? 0);
+    const factor = 1 + val / 100;
+    return factor > 0.05 ? pNow / factor : pNow;
+  };
+  const v24 = Number(params.volume24hUsd ?? 0);
+  const v1h = Number(params.volume1hUsd ?? 0);
+  const points = [
+    { ts: now - 24 * 3600_000, p: calcPrev(params.priceChange24h), v: v24 * 0.35 },
+    { ts: now - 6 * 3600_000, p: calcPrev(params.priceChange6h), v: v24 * 0.25 },
+    { ts: now - 1 * 3600_000, p: calcPrev(params.priceChange1h), v: v1h },
+    { ts: now - 5 * 60_000, p: calcPrev(params.priceChange5m), v: v1h * 0.2 },
+    { ts: now, p: pNow, v: v1h * 0.15 },
+  ];
+  return points.map((pt, idx) => {
+    const prev = idx > 0 ? points[idx - 1].p : pt.p;
+    return {
+      ts: pt.ts,
+      open: prev,
+      high: Math.max(prev, pt.p) * 1.004,
+      low: Math.min(prev, pt.p) * 0.996,
+      close: pt.p,
+      volume: pt.v,
+    };
+  });
+}
+
+async function fetchBrowserGeckoTerminalOhlc(params: {
+  mint?: string;
+  pairAddress?: string;
+  days: number;
+}): Promise<{ source: string; candles: OhlcCandle[] } | null> {
+  try {
+    let poolAddress = params.pairAddress?.trim() || "";
+    if (!poolAddress && params.mint && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(params.mint.trim())) {
+      const poolsRes = await fetch(
+        `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${encodeURIComponent(params.mint.trim())}/pools?page=1`
+      ).catch(() => null);
+      if (poolsRes && poolsRes.ok) {
+        const poolsJson = (await poolsRes.json().catch(() => null)) as {
+          data?: Array<{ attributes?: { address?: string } }>;
+        } | null;
+        poolAddress = poolsJson?.data?.[0]?.attributes?.address || "";
+      }
+    }
+    if (!poolAddress) return null;
+
+    const primary =
+      params.days <= 1
+        ? { tf: "minute", aggregate: 5, limit: 288 }
+        : params.days <= 7
+          ? { tf: "hour", aggregate: 1, limit: 168 }
+          : params.days <= 30
+            ? { tf: "hour", aggregate: 4, limit: 180 }
+            : { tf: "day", aggregate: 1, limit: 365 };
+
+    const attempts = [
+      primary,
+      ...(primary.tf !== "minute"
+        ? [
+            { tf: "minute", aggregate: 15, limit: 200 },
+            { tf: "minute", aggregate: 5, limit: 200 },
+          ]
+        : [{ tf: "minute", aggregate: 1, limit: 200 }]),
+    ];
+
+    for (const attempt of attempts) {
+      const ohlcRes = await fetch(
+        `https://api.geckoterminal.com/api/v2/networks/solana/pools/${encodeURIComponent(poolAddress)}/ohlcv/${attempt.tf}?aggregate=${attempt.aggregate}&limit=${attempt.limit}&currency=usd`
+      ).catch(() => null);
+      if (!ohlcRes || !ohlcRes.ok) continue;
+      const ohlcJson = (await ohlcRes.json().catch(() => null)) as {
+        data?: { attributes?: { ohlcv_list?: Array<[number, number, number, number, number, number]> } };
+      } | null;
+      const rawList = ohlcJson?.data?.attributes?.ohlcv_list;
+      if (!Array.isArray(rawList) || rawList.length < 2) continue;
+
+      const candles = rawList
+        .map(([sec, o, h, l, c, v]) => ({
+          ts: Number(sec) * 1000,
+          open: Number(o),
+          high: Number(h),
+          low: Number(l),
+          close: Number(c),
+          volume: Number(v || 0),
+        }))
+        .filter((c) => Number.isFinite(c.ts) && Number.isFinite(c.close) && c.close > 0)
+        .sort((a, b) => a.ts - b.ts);
+
+      if (candles.length >= 2) {
+        return { source: "GeckoTerminal Solana DEX", candles };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchDexScreenerFallbackOhlc(params: {
+  mint?: string;
+  symbol?: string;
+  pairAddress?: string;
+  days: number;
+  launchItem?: SolanaLaunchItem;
+}): Promise<{ source: string; candles: OhlcCandle[] } | null> {
+  if (params.launchItem && params.launchItem.priceUsd > 0) {
+    const candles = buildDexPoolCurveCandles(params.launchItem);
+    if (candles.length >= 2) {
+      return { source: "DexScreener Solana Pool Curve", candles };
+    }
+  }
+
+  interface RawDexPair {
+    chainId?: string;
+    pairAddress?: string;
+    priceUsd?: string;
+    liquidity?: { usd?: number };
+    volume?: { h24?: number; h1?: number };
+    priceChange?: { m5?: number; h1?: number; h6?: number; h24?: number };
+  }
+
+  try {
+    let pairs: RawDexPair[] = [];
+    if (params.mint && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(params.mint.trim())) {
+      const res = await fetch(
+        `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(params.mint.trim())}`
+      ).catch(() => null);
+      if (res && res.ok) {
+        const json = (await res.json().catch(() => null)) as { pairs?: RawDexPair[] } | null;
+        if (Array.isArray(json?.pairs)) pairs = json.pairs;
+      }
+    } else if (params.symbol) {
+      const res = await fetch(
+        `https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(params.symbol.trim())}`
+      ).catch(() => null);
+      if (res && res.ok) {
+        const json = (await res.json().catch(() => null)) as { pairs?: RawDexPair[] } | null;
+        if (Array.isArray(json?.pairs)) pairs = json.pairs;
+      }
+    }
+
+    const solPairs = pairs
+      .filter((p) => p.chainId === "solana" && Number(p.priceUsd || 0) > 0)
+      .sort((a, b) => Number(b.liquidity?.usd ?? 0) - Number(a.liquidity?.usd ?? 0));
+    const best = solPairs[0];
+    if (!best) return null;
+
+    if (best.pairAddress && best.pairAddress !== params.pairAddress) {
+      const gt = await fetchBrowserGeckoTerminalOhlc({
+        mint: params.mint,
+        pairAddress: best.pairAddress,
+        days: params.days,
+      });
+      if (gt && gt.candles.length >= 2) return gt;
+    }
+
+    const candles = buildDexPoolCurveCandles({
+      priceUsd: Number(best.priceUsd || 0),
+      priceChange24h: Number(best.priceChange?.h24 ?? 0),
+      priceChange6h: Number(best.priceChange?.h6 ?? 0),
+      priceChange1h: Number(best.priceChange?.h1 ?? 0),
+      priceChange5m: Number(best.priceChange?.m5 ?? 0),
+      volume24hUsd: Number(best.volume?.h24 ?? 0),
+      volume1hUsd: Number(best.volume?.h1 ?? 0),
+    });
+    if (candles.length >= 2) {
+      return { source: "DexScreener Solana Pool Curve", candles };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchEarlierOhlcPage(params: {
   coinId: string;
   days: number;
   beforeTs: number;
   symbol?: string;
   mint?: string;
+  pairAddress?: string;
 }): Promise<{
   source: string;
   candles: OhlcCandle[];
@@ -724,6 +928,7 @@ export async function fetchEarlierOhlcPage(params: {
   });
   if (params.symbol) qs.set("symbol", params.symbol);
   if (params.mint) qs.set("mint", params.mint);
+  if (params.pairAddress) qs.set("pairAddress", params.pairAddress);
 
   try {
     const res = await fetch(`/api/klines?${qs.toString()}`);
@@ -751,7 +956,12 @@ export async function fetchEarlierOhlcPage(params: {
 export async function fetchHistoricalOhlc(
   rawCoinId: string,
   days: number,
-  options?: { symbol?: string; mint?: string }
+  options?: {
+    symbol?: string;
+    mint?: string;
+    pairAddress?: string;
+    launchItem?: SolanaLaunchItem;
+  }
 ): Promise<{
   source: string;
   fetched_at: string;
@@ -764,7 +974,7 @@ export async function fetchHistoricalOhlc(
   const allowed = [1, 7, 14, 30, 90, 180, 365, 1825, 9999];
   const targetDays =
     allowed.find((d) => d >= days) ?? allowed[allowed.length - 1];
-  const cacheKey = `${coinId}:${targetDays}:${options?.mint || ""}`;
+  const cacheKey = `${coinId}:${targetDays}:${options?.mint || ""}:${options?.pairAddress || ""}`;
 
   // 1. Try high-resolution exchange / Solana DEX OHLCV candles via /api/klines
   try {
@@ -774,6 +984,7 @@ export async function fetchHistoricalOhlc(
     });
     if (options?.symbol) qs.set("symbol", options.symbol);
     if (options?.mint) qs.set("mint", options.mint);
+    if (options?.pairAddress) qs.set("pairAddress", options.pairAddress);
     const kRes = await fetch(`/api/klines?${qs.toString()}`).catch(() => null);
     if (kRes && kRes.ok) {
       const kData = (await kRes.json()) as {
@@ -782,7 +993,7 @@ export async function fetchHistoricalOhlc(
         candles?: OhlcCandle[];
         hasMore?: boolean;
       };
-      if (Array.isArray(kData.candles) && kData.candles.length >= 10) {
+      if (Array.isArray(kData.candles) && kData.candles.length >= 2) {
         const payload = {
           source: kData.source || "Live OHLCV Feed",
           fetched_at: kData.fetched_at || new Date().toISOString(),
@@ -796,7 +1007,28 @@ export async function fetchHistoricalOhlc(
       }
     }
   } catch {
-    // fall through to CoinGecko
+    // fall through to browser GeckoTerminal / CoinGecko
+  }
+
+  // 2. Direct browser GeckoTerminal Solana DEX fallback for fresh launches
+  if (options?.mint || options?.pairAddress) {
+    const gt = await fetchBrowserGeckoTerminalOhlc({
+      mint: options.mint,
+      pairAddress: options.pairAddress,
+      days: targetDays,
+    });
+    if (gt && gt.candles.length >= 2) {
+      const payload = {
+        source: gt.source,
+        fetched_at: new Date().toISOString(),
+        is_stale: false,
+        coin_id: coinId,
+        candles: gt.candles,
+        hasMore: false,
+      };
+      lastGoodOhlcCache.set(cacheKey, payload);
+      return payload;
+    }
   }
 
   try {
@@ -940,6 +1172,25 @@ export async function fetchHistoricalOhlc(
     const cached = lastGoodOhlcCache.get(cacheKey);
     if (cached) {
       return { ...cached, is_stale: true };
+    }
+    const dexFallback = await fetchDexScreenerFallbackOhlc({
+      mint: options?.mint,
+      symbol: options?.symbol,
+      pairAddress: options?.pairAddress,
+      days: targetDays,
+      launchItem: options?.launchItem,
+    });
+    if (dexFallback && dexFallback.candles.length >= 2) {
+      const payload = {
+        source: dexFallback.source,
+        fetched_at: new Date().toISOString(),
+        is_stale: false,
+        coin_id: coinId,
+        candles: dexFallback.candles,
+        hasMore: false,
+      };
+      lastGoodOhlcCache.set(cacheKey, payload);
+      return payload;
     }
     throw err;
   }

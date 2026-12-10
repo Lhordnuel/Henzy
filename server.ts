@@ -2,6 +2,7 @@ import "dotenv/config";
 import crypto from "crypto";
 import express from "express";
 import fs from "fs";
+import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
@@ -17,6 +18,7 @@ import {
   refineLpStatus,
   buildRugAnalysisPromptContext,
   fetchSolanaNewLaunches,
+  fetchSolanaLivePrices,
   type SolanaRugAnalysisResult,
 } from "./src/server/solanaRugCore";
 
@@ -83,6 +85,16 @@ function unwrapErrorMessage(raw: string): string {
   return current || "Request failed.";
 }
 
+function dedupeErrorText(raw: string): string {
+  const clean = raw.replace(/\s+/g, " ").trim();
+  if (!clean) return "Request failed.";
+  const half = Math.floor(clean.length / 2);
+  if (half >= 16 && clean.slice(0, half).trim() === clean.slice(half).trim()) {
+    return clean.slice(0, half).trim();
+  }
+  return clean;
+}
+
 function formatGeminiError(err: unknown): {
   message: string;
   status: number;
@@ -96,7 +108,7 @@ function formatGeminiError(err: unknown): {
       : err instanceof Error
         ? err.message
         : String(err ?? "");
-  const clean = unwrapErrorMessage(rawMsg);
+  const clean = dedupeErrorText(unwrapErrorMessage(rawMsg));
   const status =
     typeof errObj?.status === "number"
       ? errObj.status
@@ -175,10 +187,24 @@ function getOrderedModels(preferLightPrimary?: boolean): string[] {
   return [...healthy, ...cooled];
 }
 
+function buildRetrySchedule(preferLightPrimary?: boolean): string[] {
+  const ordered = getOrderedModels(preferLightPrimary);
+  const first = ordered[0] ?? MODEL_NAME;
+  const second = ordered[1] ?? first;
+  // Try primary -> fallback -> fallback (after backoff) -> primary (after backoff)
+  return second !== first
+    ? [first, second, second, first]
+    : [first, first, first];
+}
+
 function markModelCooldown(model: string, status: number) {
   if (status === 429 || status === 503 || status === 504 || status === 404) {
-    modelCooldownUntil.set(model, Date.now() + 180_000);
+    modelCooldownUntil.set(model, Date.now() + 20_000);
   }
+}
+
+function clearModelCooldown(model: string) {
+  modelCooldownUntil.delete(model);
 }
 
 async function generateWithFallback(
@@ -186,22 +212,26 @@ async function generateWithFallback(
   paramsForModel: (model: string) => Parameters<GoogleGenAI["models"]["generateContent"]>[0],
   options?: { preferLightPrimary?: boolean }
 ) {
-  const ordered = getOrderedModels(options?.preferLightPrimary);
+  const schedule = buildRetrySchedule(options?.preferLightPrimary);
+  const backoffsMs = [0, 300, 850, 1400];
   let lastErr: unknown;
-  for (let i = 0; i < ordered.length; i++) {
-    const model = ordered[i];
-    if (i > 0) await sleep(200);
+  for (let i = 0; i < schedule.length; i++) {
+    const model = schedule[i];
+    const delay = backoffsMs[i] ?? 1000;
+    if (delay > 0) await sleep(delay + Math.floor(Math.random() * 150));
     try {
-      return await withTimeout(
+      const res = await withTimeout(
         ai.models.generateContent(paramsForModel(model)),
-        18_000,
+        20_000,
         `gemini:${model}`
       );
+      clearModelCooldown(model);
+      return res;
     } catch (err) {
       lastErr = err;
       const info = formatGeminiError(err);
       markModelCooldown(model, info.status);
-      if (info.fatalKeyError) {
+      if (info.fatalKeyError || !info.transient) {
         throw err;
       }
     }
@@ -310,6 +340,7 @@ function isValidMint(mint: string): boolean {
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
   app.use(express.json({ limit: "4mb" }));
 
   app.get("/api/health", async (req, res) => {
@@ -610,12 +641,16 @@ async function startServer() {
         : "";
     const mint =
       typeof req.query.mint === "string" ? req.query.mint.trim() : "";
+    const pairParam =
+      typeof req.query.pairAddress === "string"
+        ? req.query.pairAddress.trim()
+        : "";
     const days = Math.max(1, Math.min(10000, Number(req.query.days) || 7));
     const rawBefore = Number(req.query.before);
     const beforeTs =
       Number.isFinite(rawBefore) && rawBefore > 0 ? Math.floor(rawBefore) : null;
 
-    const cacheKey = `${coinId}:${rawSym}:${mint}:${days}:${beforeTs ?? "latest"}`;
+    const cacheKey = `${coinId}:${rawSym}:${mint}:${pairParam}:${days}:${beforeTs ?? "latest"}`;
     const now = Date.now();
     const cached = klinesServerCache.get(cacheKey);
     const cacheTtl = beforeTs ? 5 * 60_000 : 60_000;
@@ -775,7 +810,11 @@ async function startServer() {
       }
     }
 
-    if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+    // Solana DEX pool resolution + GeckoTerminal OHLCV (supports fresh launches with minute fallback)
+    const candidatePools: string[] = [];
+    if (isValidMint(pairParam)) candidatePools.push(pairParam);
+
+    if (isValidMint(mint) && candidatePools.length === 0) {
       try {
         const poolsRes = await withTimeout(
           fetch(
@@ -791,29 +830,112 @@ async function startServer() {
           const poolsJson = (await poolsRes.json()) as {
             data?: Array<{ attributes?: { address?: string } }>;
           };
-          const poolAddr = poolsJson?.data?.[0]?.attributes?.address;
-          if (poolAddr) {
-            const gtTf = days <= 1 ? "minute" : days <= 90 ? "hour" : "day";
-            const gtAgg =
-              days <= 1 ? 15 : days <= 7 ? 1 : days <= 30 ? 4 : days <= 90 ? 12 : 1;
-            const gtLimit = days <= 1 ? 144 : days <= 90 ? 220 : 365;
-            const headers = { Accept: "application/json", "User-Agent": "HenzyApp/1.0" };
+          for (const entry of poolsJson?.data ?? []) {
+            const addr = entry?.attributes?.address;
+            if (addr && !candidatePools.includes(addr)) candidatePools.push(addr);
+            if (candidatePools.length >= 2) break;
+          }
+        }
+      } catch {
+        // try DexScreener fallback below
+      }
+    }
 
-            const parseGtRows = (
-              list: Array<[number, number, number, number, number, number]>
-            ): ServerCandle[] =>
-              list.map(([tsSec, o, h, l, c, v]) => ({
-                ts: tsSec * 1000,
-                open: Number(o),
-                high: Number(h),
-                low: Number(l),
-                close: Number(c),
-                volume: Number(v || 0),
-              }));
+    if (candidatePools.length === 0 && (isValidMint(mint) || rawSym)) {
+      try {
+        const dexUrl = isValidMint(mint)
+          ? `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(mint)}`
+          : `https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(rawSym)}`;
+        const dexRes = await withTimeout(
+          fetch(dexUrl, {
+            headers: { Accept: "application/json", "User-Agent": "HenzyApp/1.0" },
+          }),
+          5500,
+          "dexscreener:pool-resolve"
+        );
+        if (dexRes.ok) {
+          const dexJson = (await dexRes.json()) as {
+            pairs?: Array<{
+              chainId?: string;
+              pairAddress?: string;
+              baseToken?: { symbol?: string };
+              liquidity?: { usd?: number };
+              volume?: { h24?: number };
+            }>;
+          };
+          const solPairs = (dexJson.pairs ?? [])
+            .filter((p) => p.chainId === "solana" && p.pairAddress)
+            .sort((a, b) => {
+              const exactA = rawSym && a.baseToken?.symbol?.toUpperCase() === rawSym ? 250_000 : 0;
+              const exactB = rawSym && b.baseToken?.symbol?.toUpperCase() === rawSym ? 250_000 : 0;
+              return (
+                exactB +
+                Number(b.liquidity?.usd ?? 0) +
+                Number(b.volume?.h24 ?? 0) * 0.25 -
+                (exactA + Number(a.liquidity?.usd ?? 0) + Number(a.volume?.h24 ?? 0) * 0.25)
+              );
+            });
+          for (const p of solPairs.slice(0, 2)) {
+            if (p.pairAddress && !candidatePools.includes(p.pairAddress)) {
+              candidatePools.push(p.pairAddress);
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
 
+    if (candidatePools.length > 0) {
+      const headers = { Accept: "application/json", "User-Agent": "HenzyApp/1.0" };
+      const parseGtRows = (
+        list: Array<[number, number, number, number, number, number]>
+      ): ServerCandle[] =>
+        list.map(([tsSec, o, h, l, c, v]) => ({
+          ts: tsSec * 1000,
+          open: Number(o),
+          high: Number(h),
+          low: Number(l),
+          close: Number(c),
+          volume: Number(v || 0),
+        }));
+
+      const primarySpec =
+        days <= 1
+          ? { tf: "minute", agg: 15, limit: 144 }
+          : days <= 7
+            ? { tf: "hour", agg: 1, limit: 220 }
+            : days <= 30
+              ? { tf: "hour", agg: 4, limit: 220 }
+              : days <= 90
+                ? { tf: "hour", agg: 12, limit: 220 }
+                : { tf: "day", agg: 1, limit: 365 };
+
+      const specs = beforeTs
+        ? [primarySpec]
+        : [
+            primarySpec,
+            { tf: "minute", agg: 15, limit: 240 },
+            { tf: "minute", agg: 5, limit: 240 },
+          ];
+
+      for (const poolAddr of candidatePools) {
+        let bestCandles: ServerCandle[] = [];
+        let bestHasMore = false;
+
+        for (let sIdx = 0; sIdx < specs.length; sIdx++) {
+          const spec = specs[sIdx];
+          if (
+            sIdx > 0 &&
+            specs[sIdx - 1].tf === spec.tf &&
+            specs[sIdx - 1].agg === spec.agg
+          ) {
+            continue;
+          }
+          try {
             const batches: ServerCandle[][] = [];
             let cursorSec = beforeTs ? Math.floor(beforeTs / 1000) : null;
-            const totalPages = beforeTs ? 1 : days > 1825 ? 4 : days > 365 ? 2 : 1;
+            const totalPages = beforeTs ? 1 : days > 1825 && sIdx === 0 ? 4 : days > 365 && sIdx === 0 ? 2 : 1;
             let hasMore = false;
 
             for (let p = 0; p < totalPages; p++) {
@@ -822,7 +944,7 @@ async function startServer() {
                 fetch(
                   `https://api.geckoterminal.com/api/v2/networks/solana/pools/${encodeURIComponent(
                     poolAddr
-                  )}/ohlcv/${gtTf}?aggregate=${gtAgg}&limit=${gtLimit}${cursorParam}`,
+                  )}/ohlcv/${spec.tf}?aggregate=${spec.agg}&limit=${spec.limit}${cursorParam}`,
                   { headers }
                 ),
                 6000,
@@ -841,8 +963,7 @@ async function startServer() {
                 hasMore = false;
                 break;
               }
-              const parsed = parseGtRows(list);
-              batches.push(parsed);
+              batches.push(parseGtRows(list));
               const mergedSoFar = mergeCleanCandles(batches, beforeTs);
               if (mergedSoFar.length === 0) break;
               const oldestSec = Math.floor(mergedSoFar[0].ts / 1000);
@@ -856,26 +977,34 @@ async function startServer() {
             }
 
             const candles = mergeCleanCandles(batches, beforeTs);
-            if (candles.length >= (beforeTs ? 1 : 10)) {
-              const source = "Data by GeckoTerminal Solana DEX";
-              klinesServerCache.set(cacheKey, {
-                source,
-                candles,
-                hasMore,
-                fetchedAt: now,
-              });
-              res.json({
-                source,
-                fetched_at: new Date(now).toISOString(),
-                candles,
-                hasMore,
-              });
-              return;
+            if (candles.length > bestCandles.length) {
+              bestCandles = candles;
+              bestHasMore = hasMore;
             }
+            if (bestCandles.length >= (beforeTs ? 1 : 10)) {
+              break;
+            }
+          } catch {
+            // try finer spec or next pool
           }
         }
-      } catch {
-        // fall through to CoinGecko
+
+        if (bestCandles.length >= (beforeTs ? 1 : 2)) {
+          const source = "Data by GeckoTerminal Solana DEX";
+          klinesServerCache.set(cacheKey, {
+            source,
+            candles: bestCandles,
+            hasMore: bestHasMore,
+            fetchedAt: now,
+          });
+          res.json({
+            source,
+            fetched_at: new Date(now).toISOString(),
+            candles: bestCandles,
+            hasMore: bestHasMore,
+          });
+          return;
+        }
       }
     }
 
@@ -1210,13 +1339,32 @@ async function startServer() {
     });
   });
 
-  // Solana DEX New Launches & Boosted Runners (DexScreener profiles + boosts)
-  app.get("/api/solana/launches", async (_req, res) => {
+  // Solana DEX New Launches & Boosted Runners (DexScreener profiles/boosts + GeckoTerminal new pools)
+  app.get("/api/solana/launches", async (req, res) => {
     try {
-      const data = await fetchSolanaNewLaunches();
+      res.setHeader("Cache-Control", "no-store");
+      const forceFresh = req.query.fresh === "1";
+      const data = await fetchSolanaNewLaunches({ forceFresh });
       res.json(data);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to load Solana launches.";
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // Live batch Solana DEX price & flow ticker (5s screener, drawer & paper positions)
+  app.get("/api/solana/prices", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const rawMints =
+        typeof req.query.mints === "string"
+          ? req.query.mints.split(",").map((s) => s.trim()).filter(Boolean)
+          : [];
+      const forceFresh = req.query.fresh === "1";
+      const data = await fetchSolanaLivePrices(rawMints, { forceFresh });
+      res.json(data);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to fetch live Solana prices.";
       res.status(502).json({ error: msg });
     }
   });
@@ -1386,14 +1534,16 @@ async function startServer() {
 
     try {
       const ai = getGeminiClient();
-      const orderedModels = getOrderedModels();
+      const schedule = buildRetrySchedule();
+      const backoffsMs = [0, 300, 800, 1400];
 
       let completed = false;
       let lastErr: unknown;
 
-      for (let i = 0; i < orderedModels.length; i++) {
-        const model = orderedModels[i];
-        if (i > 0) await sleep(200);
+      for (let i = 0; i < schedule.length; i++) {
+        const model = schedule[i];
+        const delay = backoffsMs[i] ?? 1000;
+        if (delay > 0) await sleep(delay + Math.floor(Math.random() * 150));
 
         const modelParts: Record<string, unknown>[] = [];
         const collectedFunctionCalls: unknown[] = [];
@@ -1423,7 +1573,7 @@ async function startServer() {
                   : {}),
               },
             }),
-            20_000,
+            22_000,
             `gemini-stream-init:${model}`
           );
 
@@ -1431,7 +1581,7 @@ async function startServer() {
           while (true) {
             const nextStep = await withTimeout(
               iterator.next(),
-              gotFirstChunk ? 20_000 : 15_000,
+              gotFirstChunk ? 22_000 : 18_000,
               `gemini-stream-chunk:${model}`
             );
             if (nextStep.done) break;
@@ -1482,6 +1632,7 @@ async function startServer() {
             continue;
           }
 
+          clearModelCooldown(model);
           sendEvent("done", {});
           res.end();
           completed = true;
@@ -1494,7 +1645,7 @@ async function startServer() {
           if (sentAnyOutput) {
             throw attemptErr;
           }
-          if (info.fatalKeyError) {
+          if (info.fatalKeyError || !info.transient) {
             throw attemptErr;
           }
         }
@@ -1890,7 +2041,11 @@ async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        port: PORT,
+        ws: { server: httpServer },
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);
@@ -1907,7 +2062,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Henzy server running on http://0.0.0.0:${PORT}`);
   });
 }

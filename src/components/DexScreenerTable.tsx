@@ -4,13 +4,16 @@ import {
   ArrowUpDown,
   CandlestickChart,
   Flame,
+  Pause,
+  Play,
   RefreshCw,
   Search,
   ShieldAlert,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchSolanaRadarData, normalizeCoinId } from "../services/coingecko";
 import {
+  fetchSolanaLivePrices,
   fetchSolanaNewLaunches,
   loadRecentRugScans,
 } from "../services/rugAnalyzer";
@@ -43,6 +46,8 @@ export interface InspectedTokenTarget {
 
 export interface ChartModalTarget {
   mint?: string;
+  pairAddress?: string;
+  launchItem?: SolanaLaunchItem;
   coinId: string;
   symbol: string;
   name: string;
@@ -58,7 +63,7 @@ interface DexScreenerTableProps {
   onOpenChart: (target: ChartModalTarget) => void;
   portfolio: PortfolioSnapshot;
   refreshingPortfolio: boolean;
-  onRefreshPortfolio: () => Promise<void>;
+  onRefreshPortfolio: (liveMintPrices?: Record<string, number>) => Promise<void>;
   studioProps: {
     morningBrief: MorningBriefData | null;
     afterReport: AfterReportData | null;
@@ -188,6 +193,73 @@ export function DexScreenerTable({
     () => new Map(loadRecentRugScans().map((s) => [s.mint, s]))
   );
 
+  // Live auto-refresh controls + directional tick flashes + new arrival highlights
+  const [isLiveStream, setIsLiveStream] = useState(true);
+  const [isTabVisible, setIsTabVisible] = useState(() =>
+    typeof document !== "undefined" ? !document.hidden : true
+  );
+  const [priceFlashMap, setPriceFlashMap] = useState<Record<string, "up" | "down">>({});
+  const [newArrivalSet, setNewArrivalSet] = useState<Set<string>>(() => new Set());
+  const prevPricesRef = useRef<Map<string, number>>(new Map());
+  const knownMintsRef = useRef<Set<string>>(new Set());
+  const initialLaunchLoadedRef = useRef(false);
+  const flashTimersRef = useRef<Map<string, number>>(new Map());
+  const arrivalTimersRef = useRef<Map<string, number>>(new Map());
+  const launchesInFlightRef = useRef(false);
+  const pricesTickInFlightRef = useRef(false);
+
+  const triggerPriceFlash = useCallback((key: string, prevPrice: number, nextPrice: number) => {
+    if (!Number.isFinite(prevPrice) || !Number.isFinite(nextPrice) || prevPrice <= 0 || nextPrice <= 0) {
+      return;
+    }
+    const relDiff = Math.abs(nextPrice - prevPrice) / prevPrice;
+    if (relDiff < 1e-6) return;
+    const dir: "up" | "down" = nextPrice > prevPrice ? "up" : "down";
+    setPriceFlashMap((prev) => ({ ...prev, [key]: dir }));
+    const existingTimer = flashTimersRef.current.get(key);
+    if (existingTimer) window.clearTimeout(existingTimer);
+    const timer = window.setTimeout(() => {
+      setPriceFlashMap((prev) => {
+        if (!prev[key]) return prev;
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+      flashTimersRef.current.delete(key);
+    }, 850);
+    flashTimersRef.current.set(key, timer);
+  }, []);
+
+  const markNewArrival = useCallback((mint: string) => {
+    setNewArrivalSet((prev) => {
+      const next = new Set(prev);
+      next.add(mint);
+      return next;
+    });
+    const existingTimer = arrivalTimersRef.current.get(mint);
+    if (existingTimer) window.clearTimeout(existingTimer);
+    const timer = window.setTimeout(() => {
+      setNewArrivalSet((prev) => {
+        if (!prev.has(mint)) return prev;
+        const next = new Set(prev);
+        next.delete(mint);
+        return next;
+      });
+      arrivalTimersRef.current.delete(mint);
+    }, 9000);
+    arrivalTimersRef.current.set(mint, timer);
+  }, []);
+
+  useEffect(() => {
+    const onVis = () => setIsTabVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      for (const t of flashTimersRef.current.values()) window.clearTimeout(t);
+      for (const t of arrivalTimersRef.current.values()) window.clearTimeout(t);
+    };
+  }, []);
+
   useEffect(() => {
     const syncScans = () => {
       setRugCacheMap(new Map(loadRecentRugScans().map((s) => [s.mint, s])));
@@ -200,39 +272,105 @@ export function DexScreenerTable({
     };
   }, []);
 
-  const loadLaunches = useCallback(async () => {
-    setLaunchesLoading(true);
-    setLaunchesError(null);
-    try {
-      const res = await fetchSolanaNewLaunches();
-      setLaunches(res.items);
-      setLaunchesFetchedAt(res.fetchedAt);
-    } catch (err) {
-      setLaunchesError(
-        err instanceof Error
-          ? err.message
-          : "Unable to load live Solana DEX pairs."
-      );
-    } finally {
-      setLaunchesLoading(false);
-    }
-  }, []);
+  const loadLaunches = useCallback(
+    async (opts?: { background?: boolean; forceFresh?: boolean }) => {
+      if (launchesInFlightRef.current) return;
+      launchesInFlightRef.current = true;
+      const background = Boolean(opts?.background);
+      if (!background) {
+        setLaunchesLoading(true);
+        setLaunchesError(null);
+      }
+      try {
+        const res = await fetchSolanaNewLaunches({ forceFresh: opts?.forceFresh });
+        const incoming = res.items;
 
-  const loadRadar = useCallback(async () => {
-    setRadarLoading(true);
-    setRadarError(null);
-    try {
-      const res = await fetchSolanaRadarData();
-      setRadarItems(res.items);
-      setRadarFetchedAt(res.fetched_at);
-    } catch (err) {
-      setRadarError(
-        err instanceof Error ? err.message : "Unable to load Solana radar."
-      );
-    } finally {
-      setRadarLoading(false);
-    }
-  }, []);
+        // Detect price ticks & newly discovered launches
+        const isSubsequentDiscovery = initialLaunchLoadedRef.current;
+        for (const item of incoming) {
+          const prevPx = prevPricesRef.current.get(item.mint);
+          if (prevPx !== undefined) {
+            triggerPriceFlash(item.mint, prevPx, item.priceUsd);
+          }
+          prevPricesRef.current.set(item.mint, item.priceUsd);
+
+          if (isSubsequentDiscovery && !knownMintsRef.current.has(item.mint)) {
+            markNewArrival(item.mint);
+          }
+          knownMintsRef.current.add(item.mint);
+        }
+        initialLaunchLoadedRef.current = true;
+
+        setLaunches((prev) => {
+          if (prev.length === 0) return incoming;
+          const incomingByMint = new Map(incoming.map((it) => [it.mint, it]));
+          // Keep newly incoming items + retain existing selected/held items not in latest top slice
+          const merged: SolanaLaunchItem[] = [...incoming];
+          for (const old of prev) {
+            if (incomingByMint.has(old.mint)) continue;
+            const heldOrSelected =
+              old.mint === selectedMint ||
+              portfolio.positions.some((p) => p.mint === old.mint);
+            if (heldOrSelected || merged.length < 48) {
+              merged.push(old);
+            }
+          }
+          return merged;
+        });
+        setLaunchesFetchedAt(res.fetchedAt);
+        setLaunchesError(null);
+      } catch (err) {
+        if (!background) {
+          setLaunchesError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load live Solana DEX pairs."
+          );
+        }
+      } finally {
+        launchesInFlightRef.current = false;
+        if (!background) {
+          setLaunchesLoading(false);
+        }
+      }
+    },
+    [markNewArrival, portfolio.positions, selectedMint, triggerPriceFlash]
+  );
+
+  const loadRadar = useCallback(
+    async (opts?: { background?: boolean; forceFresh?: boolean }) => {
+      const background = Boolean(opts?.background);
+      if (!background) {
+        setRadarLoading(true);
+        setRadarError(null);
+      }
+      try {
+        const res = await fetchSolanaRadarData({ forceFresh: opts?.forceFresh });
+        for (const item of res.items) {
+          const key = `radar:${item.id}`;
+          const prevPx = prevPricesRef.current.get(key);
+          if (prevPx !== undefined) {
+            triggerPriceFlash(key, prevPx, item.priceUsd);
+          }
+          prevPricesRef.current.set(key, item.priceUsd);
+        }
+        setRadarItems(res.items);
+        setRadarFetchedAt(res.fetched_at);
+        setRadarError(null);
+      } catch (err) {
+        if (!background) {
+          setRadarError(
+            err instanceof Error ? err.message : "Unable to load Solana radar."
+          );
+        }
+      } finally {
+        if (!background) {
+          setRadarLoading(false);
+        }
+      }
+    },
+    [triggerPriceFlash]
+  );
 
   useEffect(() => {
     void loadLaunches();
@@ -309,6 +447,139 @@ export function DexScreenerTable({
       return (getVal(a) - getVal(b)) * mult;
     });
   }, [launches, launchFilter, minLiq, launchQuery, launchSortKey, launchSortDir]);
+
+  // 5-second live price ticker (syncs visible launches, audit drawer & open paper positions)
+  const runLivePriceTick = useCallback(
+    async (forceFresh = false) => {
+      if (pricesTickInFlightRef.current) return;
+      const mintSet = new Set<string>();
+      if (selectedMint) mintSet.add(selectedMint);
+      for (const pos of portfolio.positions) {
+        if (pos.mint) mintSet.add(pos.mint);
+      }
+      for (const it of visibleLaunches) {
+        if (mintSet.size >= 30) break;
+        mintSet.add(it.mint);
+      }
+      for (const it of launches) {
+        if (mintSet.size >= 30) break;
+        mintSet.add(it.mint);
+      }
+
+      const mintsToPoll = Array.from(mintSet);
+      if (mintsToPoll.length === 0) return;
+
+      pricesTickInFlightRef.current = true;
+      try {
+        const res = await fetchSolanaLivePrices(mintsToPoll, { forceFresh });
+        const ticks = res.prices;
+        const tickCount = Object.keys(ticks).length;
+        if (tickCount === 0) return;
+
+        const priceMapForPositions: Record<string, number> = {};
+        for (const [mint, tick] of Object.entries(ticks)) {
+          priceMapForPositions[mint] = tick.priceUsd;
+          const prevPx = prevPricesRef.current.get(mint);
+          if (prevPx !== undefined) {
+            triggerPriceFlash(mint, prevPx, tick.priceUsd);
+          }
+          prevPricesRef.current.set(mint, tick.priceUsd);
+        }
+
+        // Flash open paper position marks if price ticked
+        for (const pos of portfolio.positions) {
+          const nextPx = pos.mint ? priceMapForPositions[pos.mint] : undefined;
+          if (nextPx && pos.current_price > 0) {
+            triggerPriceFlash(`pos:${pos.coin_id}`, pos.current_price, nextPx);
+          }
+        }
+
+        setLaunches((prev) =>
+          prev.map((item) => {
+            const tick = ticks[item.mint];
+            if (!tick) return item;
+            return {
+              ...item,
+              priceUsd: tick.priceUsd,
+              liquidityUsd: tick.liquidityUsd || item.liquidityUsd,
+              fdvUsd: tick.fdvUsd || item.fdvUsd,
+              marketCapUsd: tick.marketCapUsd || item.marketCapUsd,
+              volume24hUsd: tick.volume24hUsd || item.volume24hUsd,
+              volume1hUsd: tick.volume1hUsd || item.volume1hUsd,
+              priceChange5m: tick.priceChange5m,
+              priceChange1h: tick.priceChange1h,
+              priceChange6h: tick.priceChange6h,
+              priceChange24h: tick.priceChange24h,
+              txns5m: tick.txns5m,
+              txns1h: tick.txns1h,
+              txns24h: tick.txns24h,
+              pairAgeHours: tick.pairAgeHours ?? item.pairAgeHours,
+            };
+          })
+        );
+        setLaunchesFetchedAt(res.fetchedAt);
+
+        window.dispatchEvent(
+          new CustomEvent("henzy-live-prices", {
+            detail: { pricesByMint: priceMapForPositions, fetchedAt: res.fetchedAt },
+          })
+        );
+
+        if (portfolio.positions.length > 0) {
+          void onRefreshPortfolio(priceMapForPositions);
+        }
+      } catch {
+        // non-blocking background tick
+      } finally {
+        pricesTickInFlightRef.current = false;
+      }
+    },
+    [
+      launches,
+      onRefreshPortfolio,
+      portfolio.positions,
+      selectedMint,
+      triggerPriceFlash,
+      visibleLaunches,
+    ]
+  );
+
+  // Fast 5s price ticker + 15s steady launch / radar discovery scheduler
+  useEffect(() => {
+    if (!isLiveStream || !isTabVisible) return;
+
+    const priceTimer = window.setInterval(() => {
+      void runLivePriceTick(false);
+    }, 5_000);
+
+    const discoveryTimer = window.setInterval(() => {
+      if (activeFeed === "trending") {
+        void loadRadar({ background: true });
+      } else {
+        void loadLaunches({ background: true });
+      }
+    }, 15_000);
+
+    return () => {
+      window.clearInterval(priceTimer);
+      window.clearInterval(discoveryTimer);
+    };
+  }, [activeFeed, isLiveStream, isTabVisible, loadLaunches, loadRadar, runLivePriceTick]);
+
+  // Immediate catch-up tick when returning to tab or resuming Live mode
+  const prevStreamActiveRef = useRef(isLiveStream && isTabVisible);
+  useEffect(() => {
+    const activeNow = isLiveStream && isTabVisible;
+    if (activeNow && !prevStreamActiveRef.current) {
+      void runLivePriceTick(false);
+      if (activeFeed === "trending") {
+        void loadRadar({ background: true });
+      } else {
+        void loadLaunches({ background: true });
+      }
+    }
+    prevStreamActiveRef.current = activeNow;
+  }, [activeFeed, isLiveStream, isTabVisible, loadLaunches, loadRadar, runLivePriceTick]);
 
   const visibleRadar = useMemo(() => {
     const q = radarQuery.trim().toLowerCase();
@@ -389,21 +660,58 @@ export function DexScreenerTable({
 
           {activeFeed === "launches" && (
             <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-[#8E8E98] tabular-nums">
-              <span>{visibleLaunches.length} Solana DEX pairs</span>
+              <button
+                type="button"
+                onClick={() => setIsLiveStream((v) => !v)}
+                title={
+                  isLiveStream
+                    ? "Live auto-refresh active (5s prices · 15s launches). Click to pause."
+                    : "Live updates paused. Click to resume 5s price ticker."
+                }
+                className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                  isLiveStream && isTabVisible
+                    ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300"
+                    : "bg-slate-100 dark:bg-white/[0.05] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-[#8E8E98]"
+                }`}
+              >
+                {isLiveStream ? (
+                  <>
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        isTabVisible
+                          ? "bg-emerald-500 animate-pulse"
+                          : "bg-slate-400"
+                      }`}
+                    />
+                    <span>Live</span>
+                    <Pause className="w-2.5 h-2.5 opacity-70" />
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-2.5 h-2.5" />
+                    <span>Paused</span>
+                  </>
+                )}
+              </button>
+              <span className="whitespace-nowrap">{visibleLaunches.length} Solana DEX pairs</span>
               {launchesFetchedAt && (
-                <span className="hidden sm:inline">
+                <span className="hidden sm:inline font-mono">
                   ·{" "}
                   {new Date(launchesFetchedAt).toLocaleTimeString([], {
                     hour: "2-digit",
                     minute: "2-digit",
+                    second: "2-digit",
                   })}
                 </span>
               )}
               <button
                 type="button"
-                onClick={() => void loadLaunches()}
+                onClick={() => {
+                  void loadLaunches({ forceFresh: true });
+                  void runLivePriceTick(true);
+                }}
                 disabled={launchesLoading}
-                className="min-h-[30px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] border border-slate-200 dark:border-white/[0.08] text-xs font-medium text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[30px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] border border-slate-200 dark:border-white/[0.08] text-xs font-medium text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <RefreshCw
                   className={`w-3 h-3 ${launchesLoading ? "animate-spin" : ""}`}
@@ -415,21 +723,44 @@ export function DexScreenerTable({
 
           {activeFeed === "trending" && (
             <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-[#8E8E98] tabular-nums">
+              <button
+                type="button"
+                onClick={() => setIsLiveStream((v) => !v)}
+                className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                  isLiveStream && isTabVisible
+                    ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300"
+                    : "bg-slate-100 dark:bg-white/[0.05] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-[#8E8E98]"
+                }`}
+              >
+                {isLiveStream ? (
+                  <>
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    <span>Live</span>
+                    <Pause className="w-2.5 h-2.5 opacity-70" />
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-2.5 h-2.5" />
+                    <span>Paused</span>
+                  </>
+                )}
+              </button>
               <span>{visibleRadar.length} tracked assets</span>
               {radarFetchedAt && (
-                <span className="hidden sm:inline">
+                <span className="hidden sm:inline font-mono">
                   ·{" "}
                   {new Date(radarFetchedAt).toLocaleTimeString([], {
                     hour: "2-digit",
                     minute: "2-digit",
+                    second: "2-digit",
                   })}
                 </span>
               )}
               <button
                 type="button"
-                onClick={() => void loadRadar()}
+                onClick={() => void loadRadar({ forceFresh: true })}
                 disabled={radarLoading}
-                className="min-h-[30px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] border border-slate-200 dark:border-white/[0.08] text-xs font-medium text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[30px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] border border-slate-200 dark:border-white/[0.08] text-xs font-medium text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <RefreshCw
                   className={`w-3 h-3 ${radarLoading ? "animate-spin" : ""}`}
@@ -444,18 +775,18 @@ export function DexScreenerTable({
               <span className="text-slate-500 dark:text-[#8E8E98]">
                 Equity{" "}
                 <strong className="text-slate-900 dark:text-white">
-                  ${portfolio.total_value.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                  ${portfolio.total_value.toLocaleString(undefined, { maximumFractionDigits: 2 })}
                 </strong>{" "}
                 · Cash{" "}
                 <strong className="text-slate-900 dark:text-white">
-                  ${portfolio.cash.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                  ${portfolio.cash.toLocaleString(undefined, { maximumFractionDigits: 2 })}
                 </strong>
               </span>
               <button
                 type="button"
                 onClick={() => void onRefreshPortfolio()}
                 disabled={refreshingPortfolio}
-                className="min-h-[30px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] border border-slate-200 dark:border-white/[0.08] text-xs font-medium text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[30px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] border border-slate-200 dark:border-white/[0.08] text-xs font-medium text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <RefreshCw
                   className={`w-3 h-3 ${refreshingPortfolio ? "animate-spin" : ""}`}
@@ -781,6 +1112,8 @@ export function DexScreenerTable({
                 {visibleLaunches.map((item, idx) => {
                   const isSelected = selectedMint === item.mint;
                   const cachedScan = rugCacheMap.get(item.mint);
+                  const isNewArrival = newArrivalSet.has(item.mint);
+                  const priceFlash = priceFlashMap[item.mint];
                   const total1hTxns = item.txns1h.buys + item.txns1h.sells;
                   const buyPct =
                     total1hTxns > 0
@@ -801,10 +1134,12 @@ export function DexScreenerTable({
                           defaultTab: "rug",
                         })
                       }
-                      className={`cursor-pointer transition-colors ${
+                      className={`cursor-pointer transition-colors duration-300 ${
                         isSelected
                           ? "bg-slate-100 dark:bg-white/[0.08]"
-                          : "hover:bg-slate-50 dark:hover:bg-white/[0.03]"
+                          : isNewArrival
+                            ? "bg-emerald-500/[0.08] dark:bg-emerald-500/[0.11] hover:bg-emerald-500/[0.12]"
+                            : "hover:bg-slate-50 dark:hover:bg-white/[0.03]"
                       }`}
                     >
                       {/* Token / Pair Identity */}
@@ -833,6 +1168,11 @@ export function DexScreenerTable({
                               <span className="text-[11px] text-slate-400 dark:text-[#71717A] truncate">
                                 / SOL
                               </span>
+                              {isNewArrival && (
+                                <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                                  · Just listed
+                                </span>
+                              )}
                               {item.boostsCount > 0 && (
                                 <span
                                   title={`${item.boostsCount} active DexScreener boosts`}
@@ -865,8 +1205,16 @@ export function DexScreenerTable({
                         {formatAge(item.pairAgeHours)}
                       </td>
 
-                      {/* Price */}
-                      <td className="py-2 px-2 text-right font-mono tabular-nums font-medium text-slate-900 dark:text-white whitespace-nowrap">
+                      {/* Price (flashes emerald/crimson on directional tick) */}
+                      <td
+                        className={`py-2 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap transition-colors duration-200 rounded-sm ${
+                          priceFlash === "up"
+                            ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                            : priceFlash === "down"
+                              ? "bg-red-500/15 text-red-600 dark:text-red-300"
+                              : "text-slate-900 dark:text-white"
+                        }`}
+                      >
                         {formatPriceUsd(item.priceUsd)}
                       </td>
 
@@ -945,6 +1293,8 @@ export function DexScreenerTable({
                               e.stopPropagation();
                               onOpenChart({
                                 mint: item.mint,
+                                pairAddress: item.pairAddress,
+                                launchItem: item,
                                 coinId: normalizeCoinId(item.symbol),
                                 symbol: item.symbol,
                                 name: item.name,
@@ -1162,7 +1512,15 @@ export function DexScreenerTable({
                       <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-500 dark:text-[#8E8E98]">
                         {item.marketCapRank ? `#${item.marketCapRank}` : "—"}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono tabular-nums font-medium text-slate-900 dark:text-white whitespace-nowrap">
+                      <td
+                        className={`py-2.5 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap transition-colors duration-200 ${
+                          priceFlashMap[`radar:${item.id}`] === "up"
+                            ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                            : priceFlashMap[`radar:${item.id}`] === "down"
+                              ? "bg-red-500/15 text-red-600 dark:text-red-300"
+                              : "text-slate-900 dark:text-white"
+                        }`}
+                      >
                         {formatPriceUsd(item.priceUsd)}
                       </td>
                       <td
@@ -1299,7 +1657,15 @@ export function DexScreenerTable({
                         <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-500 dark:text-[#8E8E98]">
                           {formatPriceUsd(pos.avg_entry_price)}
                         </td>
-                        <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-900 dark:text-white">
+                        <td
+                          className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap transition-colors duration-200 ${
+                            priceFlashMap[`pos:${pos.coin_id}`] === "up"
+                              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                              : priceFlashMap[`pos:${pos.coin_id}`] === "down"
+                                ? "bg-red-500/15 text-red-600 dark:text-red-300"
+                                : "text-slate-900 dark:text-white"
+                          }`}
+                        >
                           {formatPriceUsd(pos.current_price)}
                         </td>
                         <td className="py-2.5 px-2 text-right font-mono tabular-nums font-medium text-slate-900 dark:text-white">

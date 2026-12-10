@@ -82,6 +82,33 @@ function formatAge(hours: number | null): string {
   return `${Math.round(hours / 24)}d`;
 }
 
+function dedupeErrorText(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.length >= 20) {
+    const half = Math.floor(trimmed.length / 2);
+    const first = trimmed.slice(0, half).trim();
+    const second = trimmed.slice(half).trim();
+    if (first === second) return first;
+  }
+  const parts = trimmed
+    .split(/(?<=[.!?])\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length > 1) {
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const part of parts) {
+      if (!seen.has(part)) {
+        seen.add(part);
+        unique.push(part);
+      }
+    }
+    return unique.join(" ");
+  }
+  return trimmed;
+}
+
 export function RugAnalyzerPanel({
   initialMint,
   onConsumeInitialMint,
@@ -125,9 +152,9 @@ export function RugAnalyzerPanel({
         setAnalysis(res);
         setRecentScans(loadRecentRugScans());
       } catch (err) {
-        setError(
-          err instanceof Error ? err.message : "Solana rug analysis failed."
-        );
+        const msg =
+          err instanceof Error ? err.message : "Solana rug analysis failed.";
+        setError(dedupeErrorText(msg));
       } finally {
         setLoading(false);
       }
@@ -298,10 +325,20 @@ export function RugAnalyzerPanel({
             <XCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
             <div className="space-y-1">
               <div className="font-semibold">Rug Analysis Error</div>
-              <p className="leading-relaxed">{error}</p>
+              <p className="leading-relaxed">{dedupeErrorText(error)}</p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {isValidSolanaMintFormat(mintInput) && (
+              <button
+                type="button"
+                onClick={() => void runScan(mintInput, true)}
+                className="min-h-[34px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry Scan</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleProbeGemini}
@@ -335,7 +372,12 @@ export function RugAnalyzerPanel({
                     {geminiProbe.probe.ok ? "OK" : "FAILED"}
                   </strong>
                   {geminiProbe.probe.model ? ` (${geminiProbe.probe.model}, ${geminiProbe.probe.latencyMs ?? 0}ms)` : ""}
-                  {geminiProbe.probe.error ? ` — ${geminiProbe.probe.error}` : ""}
+                  {geminiProbe.probe.error &&
+                  dedupeErrorText(geminiProbe.probe.error) !== dedupeErrorText(error)
+                    ? ` — ${dedupeErrorText(geminiProbe.probe.error)}`
+                    : geminiProbe.probe.error
+                      ? " — Same upstream busy error"
+                      : ""}
                 </div>
               )}
             </div>

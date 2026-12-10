@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUp, Loader2, Lock, Wallet } from "lucide-react";
+import { ArrowLeft, ArrowUp, Loader2, Lock, RotateCcw, Wallet } from "lucide-react";
 import { motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { type GeminiContent, sendOnboardingTurn } from "../services/henzyChat";
@@ -102,27 +102,63 @@ export function OnboardingChat({
     };
   };
 
-  const handleSubmit = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const trimmed = input.trim();
-    if (!trimmed || isSending || isRateLimited) return;
+  const dedupeErrorText = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    if (trimmed.length >= 20) {
+      const half = Math.floor(trimmed.length / 2);
+      const first = trimmed.slice(0, half).trim();
+      const second = trimmed.slice(half).trim();
+      if (first === second) return first;
+    }
+    const parts = trimmed
+      .split(/(?<=[.!?])\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length > 1) {
+      const seen = new Set<string>();
+      const unique: string[] = [];
+      for (const p of parts) {
+        if (!seen.has(p)) {
+          seen.add(p);
+          unique.push(p);
+        }
+      }
+      return unique.join(" ");
+    }
+    return trimmed;
+  };
 
-    const nextCount = messagesUsed + 1;
-    const userMsg: ChatMessage = {
-      id: `onb_u_${Date.now()}`,
-      role: "user",
-      text: trimmed,
-      timestamp: new Date().toISOString(),
-    };
+  const sendPrompt = async (
+    trimmed: string,
+    retryErrorId?: string
+  ) => {
+    if (!trimmed || isSending) return;
+    if (!retryErrorId && isRateLimited) return;
 
-    const nextMessages = [...messages, userMsg];
-    setMessages(nextMessages);
-    saveChatMessages(nextMessages);
-    setInput("");
+    let baseMessages = messages;
+    let nextCount = messagesUsed;
+
+    if (retryErrorId) {
+      baseMessages = messages.filter((m) => m.id !== retryErrorId);
+    } else {
+      nextCount = messagesUsed + 1;
+      const userMsg: ChatMessage = {
+        id: `onb_u_${Date.now()}`,
+        role: "user",
+        text: trimmed,
+        timestamp: new Date().toISOString(),
+      };
+      baseMessages = [...messages, userMsg];
+      setInput("");
+    }
+
+    setMessages(baseMessages);
+    saveChatMessages(baseMessages);
     setIsSending(true);
     setStreamingText("");
 
-    const extracted = extractGoalsFromUserMessages(nextMessages);
+    const extracted = extractGoalsFromUserMessages(baseMessages);
     const updatedOnboarding: OnboardingProfile = {
       ...onboarding,
       messagesUsed: nextCount,
@@ -148,14 +184,21 @@ export function OnboardingChat({
           "Got it. Connect your Solana wallet and sign up when you're ready to open the full desk.",
         timestamp: new Date().toISOString(),
       };
-      const finalMsgs = [...nextMessages, henzyMsg];
+      const finalMsgs = [...baseMessages, henzyMsg];
       setMessages(finalMsgs);
       saveChatMessages(finalMsgs);
       setGeminiHistory(result.updatedHistory);
       void learnFromConversation(finalMsgs);
     } catch (err) {
-      const errText =
-        err instanceof Error ? err.message : "Failed to reach Henzy.";
+      // Do not consume discovery quota when the upstream call fails
+      if (!retryErrorId) {
+        const rolledBack = { ...updatedOnboarding, messagesUsed };
+        setOnboarding(rolledBack);
+        saveOnboarding(rolledBack);
+      }
+      const errText = dedupeErrorText(
+        err instanceof Error ? err.message : "Failed to reach Henzy."
+      );
       const errMsg: ChatMessage = {
         id: `onb_e_${Date.now()}`,
         role: "henzy",
@@ -163,13 +206,18 @@ export function OnboardingChat({
         timestamp: new Date().toISOString(),
         isError: true,
       };
-      const finalMsgs = [...nextMessages, errMsg];
+      const finalMsgs = [...baseMessages, errMsg];
       setMessages(finalMsgs);
       saveChatMessages(finalMsgs);
     } finally {
       setIsSending(false);
       setStreamingText("");
     }
+  };
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    await sendPrompt(input.trim());
   };
 
   return (
@@ -282,8 +330,19 @@ export function OnboardingChat({
 
       {/* Chat Thread */}
       <div className="flex-1 overflow-y-auto px-4 py-5 space-y-3.5 max-w-2xl w-full mx-auto">
-        {messages.map((msg) => {
+        {messages.map((msg, idx) => {
           const isUser = msg.role === "user";
+          const displayText =
+            !isUser && msg.isError ? dedupeErrorText(msg.text) : msg.text;
+          let retryPrompt: string | null = null;
+          if (!isUser && msg.isError) {
+            for (let j = idx - 1; j >= 0; j--) {
+              if (messages[j].role === "user") {
+                retryPrompt = messages[j].text;
+                break;
+              }
+            }
+          }
           return (
             <motion.div
               key={msg.id}
@@ -301,7 +360,18 @@ export function OnboardingChat({
                       : "bg-white border border-slate-200 text-slate-900 dark:bg-[#0D0D11] dark:border-white/[0.09] dark:text-[#F4F4F5] rounded-2xl rounded-bl-sm shadow-xs dark:shadow-none"
                 }`}
               >
-                {msg.text}
+                <div>{displayText}</div>
+                {!isUser && msg.isError && retryPrompt && (
+                  <button
+                    type="button"
+                    disabled={isSending}
+                    onClick={() => void sendPrompt(retryPrompt!, msg.id)}
+                    className="mt-2 min-h-[28px] px-2.5 rounded-lg bg-white hover:bg-red-100/70 dark:bg-black/60 dark:hover:bg-black border border-red-300 dark:border-red-500/35 text-xs font-semibold text-red-800 dark:text-red-200 inline-flex items-center gap-1.5 disabled:opacity-40"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Retry</span>
+                  </button>
+                )}
               </div>
             </motion.div>
           );
