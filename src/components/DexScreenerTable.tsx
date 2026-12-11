@@ -4,17 +4,30 @@ import {
   ArrowUpDown,
   CandlestickChart,
   Flame,
+  Loader2,
   Pause,
   Play,
   RefreshCw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
+  Wallet as WalletIcon,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { fetchSolanaRadarData, normalizeCoinId } from "../services/coingecko";
+import { runMemeResearch } from "../services/memeResearch";
 import {
   fetchSolanaLivePrices,
   fetchSolanaNewLaunches,
+  isValidSolanaMintFormat,
   loadRecentRugScans,
 } from "../services/rugAnalyzer";
 import type {
@@ -28,6 +41,7 @@ import type {
   SolanaRadarItem,
   SolanaRugAnalysis,
   VoiceProfile,
+  WalletContextData,
 } from "../types/henzy";
 import { StudioPanel, type StudioTab } from "./StudioPanel";
 
@@ -60,10 +74,17 @@ interface DexScreenerTableProps {
   selectedMint: string | null;
   selectedSymbol: string | null;
   onSelectToken: (target: InspectedTokenTarget) => void;
+  onScanMint: (mint: string) => void;
   onOpenChart: (target: ChartModalTarget) => void;
   portfolio: PortfolioSnapshot;
   refreshingPortfolio: boolean;
   onRefreshPortfolio: (liveMintPrices?: Record<string, number>) => Promise<void>;
+  walletContext: WalletContextData;
+  onAuditWallet: (ctx: WalletContextData) => void;
+  onOpenMandateDrawer: () => void;
+  onOpenAuthGate: () => void;
+  isOccluded?: boolean;
+  compactSplit?: boolean;
   studioProps: {
     morningBrief: MorningBriefData | null;
     afterReport: AfterReportData | null;
@@ -91,6 +112,16 @@ type LaunchSortKey =
 
 type RadarSubFilter = "all" | "trending" | "meme" | "solana_ecosystem";
 type RadarSortKey = "rank" | "price" | "change24h" | "volume24h" | "mcap";
+
+const SCANNER_TIP_KEY = "henzy_scanner_tip_dismissed_v1";
+
+function readTipDismissed(): boolean {
+  try {
+    return localStorage.getItem(SCANNER_TIP_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 function formatPriceUsd(val: number): string {
   if (!Number.isFinite(val) || val <= 0) return "$0.00";
@@ -135,6 +166,29 @@ function scoreColor(score: number): string {
   return "text-red-600 dark:text-red-400";
 }
 
+function isLaunchUnchanged(a: SolanaLaunchItem, b: SolanaLaunchItem): boolean {
+  return (
+    a.priceUsd === b.priceUsd &&
+    a.liquidityUsd === b.liquidityUsd &&
+    a.fdvUsd === b.fdvUsd &&
+    a.marketCapUsd === b.marketCapUsd &&
+    a.volume24hUsd === b.volume24hUsd &&
+    a.volume1hUsd === b.volume1hUsd &&
+    a.priceChange5m === b.priceChange5m &&
+    a.priceChange1h === b.priceChange1h &&
+    a.priceChange6h === b.priceChange6h &&
+    a.priceChange24h === b.priceChange24h &&
+    a.txns5m?.buys === b.txns5m?.buys &&
+    a.txns5m?.sells === b.txns5m?.sells &&
+    a.txns1h.buys === b.txns1h.buys &&
+    a.txns1h.sells === b.txns1h.sells &&
+    a.txns24h?.buys === b.txns24h?.buys &&
+    a.txns24h?.sells === b.txns24h?.sells &&
+    a.pairAgeHours === b.pairAgeHours &&
+    a.boostsCount === b.boostsCount
+  );
+}
+
 function SortIcon({
   active,
   dir,
@@ -152,27 +206,523 @@ function SortIcon({
   );
 }
 
-export function DexScreenerTable({
+const CaQuickScanBar = memo(function CaQuickScanBar({
+  onScanMint,
+  onSelectToken,
+}: {
+  onScanMint: (mint: string) => void;
+  onSelectToken: (target: InspectedTokenTarget) => void;
+}) {
+  const [value, setValue] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [resolving, setResolving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = value.trim();
+    if (!q || resolving) return;
+    setError(null);
+
+    if (isValidSolanaMintFormat(q)) {
+      onScanMint(q);
+      setValue("");
+      return;
+    }
+
+    setResolving(true);
+    try {
+      const rep = await runMemeResearch(q);
+      if (rep.found && rep.mint) {
+        onSelectToken({
+          mint: rep.mint,
+          coinId: normalizeCoinId(rep.symbol),
+          symbol: rep.symbol,
+          name: rep.name,
+          priceUsd: rep.priceUsd,
+          defaultTab: "rug",
+        });
+        setValue("");
+      } else {
+        setError("Enter a valid Solana mint address or active ticker.");
+      }
+    } catch {
+      setError("Could not resolve ticker. Paste the full mint address.");
+    } finally {
+      setResolving(false);
+    }
+  };
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className="flex items-center gap-1.5 flex-1 min-w-[200px] max-w-md"
+    >
+      <div className="relative flex-1 min-w-0">
+        <ShieldAlert className="w-3.5 h-3.5 text-slate-400 dark:text-[#71717A] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input
+          type="text"
+          value={value}
+          onChange={(e) => {
+            setValue(e.target.value);
+            if (error) setError(null);
+          }}
+          placeholder={error || "Paste Solana mint or ticker to audit..."}
+          aria-label="Paste Solana contract address or ticker"
+          className={`w-full min-h-[32px] pl-8 pr-3 rounded-lg bg-slate-50 dark:bg-black border text-xs font-mono text-slate-900 dark:text-white placeholder:font-sans focus:outline-none ${
+            error
+              ? "border-red-400 dark:border-red-500/60 placeholder:text-red-600 dark:placeholder:text-red-300"
+              : "border-slate-200 dark:border-white/[0.1] placeholder:text-slate-400 dark:placeholder:text-[#71717A] focus:border-slate-400 dark:focus:border-white/30"
+          }`}
+        />
+      </div>
+      <button
+        type="submit"
+        disabled={resolving || !value.trim()}
+        className="min-h-[32px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap shrink-0 transition-colors"
+      >
+        {resolving && <Loader2 className="w-3 h-3 animate-spin" />}
+        <span>Audit</span>
+      </button>
+    </form>
+  );
+});
+
+const LaunchTableRow = memo(function LaunchTableRow({
+  item,
+  index,
+  isSelected,
+  isNewArrival,
+  priceFlash,
+  riskScore,
+  compactSplit,
+  onSelectToken,
+  onOpenChart,
+}: {
+  item: SolanaLaunchItem;
+  index: number;
+  isSelected: boolean;
+  isNewArrival: boolean;
+  priceFlash: "up" | "down" | undefined;
+  riskScore: number | undefined;
+  compactSplit: boolean;
+  onSelectToken: (target: InspectedTokenTarget) => void;
+  onOpenChart: (target: ChartModalTarget) => void;
+}) {
+  const total1hTxns = item.txns1h.buys + item.txns1h.sells;
+  const buyWidth =
+    total1hTxns > 0
+      ? Math.round((item.txns1h.buys / total1hTxns) * 64)
+      : 32;
+
+  const handleSelect = () => {
+    onSelectToken({
+      mint: item.mint,
+      coinId: normalizeCoinId(item.symbol),
+      symbol: item.symbol,
+      name: item.name,
+      priceUsd: item.priceUsd,
+      launchItem: item,
+      defaultTab: "rug",
+    });
+  };
+
+  return (
+    <tr
+      onClick={handleSelect}
+      className={`dex-row cursor-pointer transition-colors duration-150 ${
+        isSelected
+          ? "bg-slate-100 dark:bg-white/[0.08]"
+          : isNewArrival
+            ? "bg-emerald-500/[0.07] dark:bg-emerald-500/[0.1] hover:bg-emerald-500/[0.12]"
+            : "hover:bg-slate-50 dark:hover:bg-white/[0.03]"
+      }`}
+    >
+      <td className="py-2 pl-3 sm:pl-4 pr-2 max-w-[220px]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-[#71717A] w-5 shrink-0">
+            {index + 1}
+          </span>
+          {item.iconUrl ? (
+            <img
+              src={item.iconUrl}
+              alt=""
+              width={24}
+              height={24}
+              className="w-6 h-6 rounded-full object-cover bg-slate-100 dark:bg-white/[0.06] shrink-0"
+              loading="lazy"
+              decoding="async"
+            />
+          ) : (
+            <div className="w-6 h-6 rounded-full bg-slate-200 dark:bg-white/[0.1] text-[10px] font-bold text-slate-700 dark:text-white flex items-center justify-center shrink-0">
+              {item.symbol.slice(0, 2)}
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="font-semibold text-slate-900 dark:text-white truncate">
+                {item.symbol}
+              </span>
+              {!compactSplit && (
+                <span className="text-[11px] text-slate-400 dark:text-[#71717A] truncate">
+                  / SOL
+                </span>
+              )}
+              {isNewArrival && (
+                <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                  · New
+                </span>
+              )}
+              {item.boostsCount > 0 && (
+                <span
+                  title={`${item.boostsCount} active DexScreener boosts`}
+                  className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300 tabular-nums shrink-0"
+                >
+                  <Flame className="w-3 h-3" />
+                  {item.boostsCount}
+                </span>
+              )}
+              {riskScore !== undefined && (
+                <span
+                  className={`text-[10px] font-mono font-semibold tabular-nums shrink-0 ${scoreColor(
+                    riskScore
+                  )}`}
+                  title={`Cached rug score: ${riskScore}/100`}
+                >
+                  · {riskScore}/100
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-[#8E8E98] truncate">
+              {item.name} · {item.dexId}
+            </div>
+          </div>
+        </div>
+      </td>
+
+      <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-[#A1A1AA] whitespace-nowrap">
+        {formatAge(item.pairAgeHours)}
+      </td>
+
+      <td
+        className={`py-2 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap transition-colors duration-200 ${
+          priceFlash === "up"
+            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+            : priceFlash === "down"
+              ? "bg-red-500/15 text-red-700 dark:text-red-300"
+              : "text-slate-900 dark:text-white"
+        }`}
+      >
+        {formatPriceUsd(item.priceUsd)}
+      </td>
+
+      {!compactSplit && (
+        <td
+          className={`hidden xl:table-cell py-2 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap ${pctColor(
+            item.priceChange5m
+          )}`}
+        >
+          {formatPct(item.priceChange5m)}
+        </td>
+      )}
+
+      <td
+        className={`py-2 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap ${pctColor(
+          item.priceChange1h
+        )}`}
+      >
+        {formatPct(item.priceChange1h)}
+      </td>
+
+      {!compactSplit && (
+        <td
+          className={`hidden 2xl:table-cell py-2 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap ${pctColor(
+            item.priceChange6h
+          )}`}
+        >
+          {formatPct(item.priceChange6h)}
+        </td>
+      )}
+
+      {!compactSplit && (
+        <td
+          className={`hidden md:table-cell py-2 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap ${pctColor(
+            item.priceChange24h
+          )}`}
+        >
+          {formatPct(item.priceChange24h)}
+        </td>
+      )}
+
+      {!compactSplit && (
+        <td className="hidden lg:table-cell py-2 px-2 text-right tabular-nums whitespace-nowrap">
+          <div className="inline-flex flex-col items-end gap-1">
+            <span className="font-mono text-[11px] text-slate-700 dark:text-[#D4D4D8]">
+              {total1hTxns.toLocaleString()}
+            </span>
+            <svg
+              width="64"
+              height="4"
+              viewBox="0 0 64 4"
+              className="rounded-full overflow-hidden"
+              aria-hidden="true"
+            >
+              <rect
+                x="0"
+                y="0"
+                width="64"
+                height="4"
+                className="fill-red-500/35 dark:fill-red-500/45"
+              />
+              <rect
+                x="0"
+                y="0"
+                width={buyWidth}
+                height="4"
+                className="fill-emerald-500 dark:fill-emerald-400"
+              />
+            </svg>
+          </div>
+        </td>
+      )}
+
+      <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-800 dark:text-[#E4E4E7] whitespace-nowrap">
+        {formatCompactUsd(item.liquidityUsd)}
+      </td>
+
+      <td
+        className={`${
+          compactSplit ? "hidden 2xl:table-cell" : "hidden sm:table-cell"
+        } py-2 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-[#D4D4D8] whitespace-nowrap`}
+      >
+        {formatCompactUsd(item.volume24hUsd)}
+      </td>
+
+      {!compactSplit && (
+        <td className="hidden md:table-cell py-2 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-[#A1A1AA] whitespace-nowrap">
+          {formatCompactUsd(item.marketCapUsd || item.fdvUsd)}
+        </td>
+      )}
+
+      <td className="py-2 pl-2 pr-3 sm:pr-4 text-right whitespace-nowrap">
+        <div className="inline-flex items-center justify-end gap-1">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenChart({
+                mint: item.mint,
+                pairAddress: item.pairAddress,
+                launchItem: item,
+                coinId: normalizeCoinId(item.symbol),
+                symbol: item.symbol,
+                name: item.name,
+                priceUsd: item.priceUsd,
+              });
+            }}
+            title={`Open ${item.symbol} chart`}
+            aria-label={`Open ${item.symbol} chart`}
+            className="min-h-[28px] px-2 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.14] border border-slate-200 dark:border-white/[0.08] text-[11px] font-medium text-slate-700 dark:text-[#D4D4D8] inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            <CandlestickChart className="w-3 h-3" />
+            {!compactSplit && <span className="hidden xl:inline">Chart</span>}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleSelect();
+            }}
+            className={`min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap ${
+              isSelected
+                ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black"
+                : "bg-slate-900/90 hover:bg-slate-900 text-white dark:bg-white/[0.12] dark:hover:bg-white/[0.2] dark:text-white"
+            }`}
+          >
+            <ShieldAlert className="w-3 h-3" />
+            <span>Audit</span>
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+});
+
+const RadarTableRow = memo(function RadarTableRow({
+  item,
+  isSelected,
+  priceFlash,
+  riskScore,
+  compactSplit,
+  onSelectToken,
+  onOpenChart,
+}: {
+  item: SolanaRadarItem;
+  isSelected: boolean;
+  priceFlash: "up" | "down" | undefined;
+  riskScore: number | undefined;
+  compactSplit: boolean;
+  onSelectToken: (target: InspectedTokenTarget) => void;
+  onOpenChart: (target: ChartModalTarget) => void;
+}) {
+  const handleSelect = () => {
+    onSelectToken({
+      mint: item.mint,
+      coinId: item.id,
+      symbol: item.symbol,
+      name: item.name,
+      priceUsd: item.priceUsd,
+      defaultTab: item.mint ? "rug" : "swap",
+    });
+  };
+
+  return (
+    <tr
+      onClick={handleSelect}
+      className={`dex-row cursor-pointer transition-colors duration-150 ${
+        isSelected
+          ? "bg-slate-100 dark:bg-white/[0.08]"
+          : "hover:bg-slate-50 dark:hover:bg-white/[0.03]"
+      }`}
+    >
+      <td className="py-2.5 pl-3 sm:pl-4 pr-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-6 h-6 rounded-full bg-slate-200 dark:bg-white/[0.1] text-[10px] font-bold text-slate-700 dark:text-white flex items-center justify-center shrink-0">
+            {item.symbol.slice(0, 2)}
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="font-semibold text-slate-900 dark:text-white">
+                {item.symbol}
+              </span>
+              {item.isTrending && (
+                <Flame className="w-3 h-3 text-amber-500 dark:text-amber-400 shrink-0" />
+              )}
+              {riskScore !== undefined && (
+                <span
+                  className={`text-[10px] font-mono font-semibold tabular-nums ${scoreColor(
+                    riskScore
+                  )}`}
+                >
+                  · {riskScore}/100
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-[#8E8E98] truncate">
+              {item.name} · {item.category === "meme" ? "Meme" : "Solana SPL"}
+            </div>
+          </div>
+        </div>
+      </td>
+
+      {!compactSplit && (
+        <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-500 dark:text-[#8E8E98]">
+          {item.marketCapRank ? `#${item.marketCapRank}` : "—"}
+        </td>
+      )}
+
+      <td
+        className={`py-2.5 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap transition-colors duration-200 ${
+          priceFlash === "up"
+            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+            : priceFlash === "down"
+              ? "bg-red-500/15 text-red-700 dark:text-red-300"
+              : "text-slate-900 dark:text-white"
+        }`}
+      >
+        {formatPriceUsd(item.priceUsd)}
+      </td>
+
+      <td
+        className={`py-2.5 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap ${pctColor(
+          item.change24hPct
+        )}`}
+      >
+        {formatPct(item.change24hPct)}
+      </td>
+
+      <td
+        className={`${
+          compactSplit ? "hidden xl:table-cell" : "hidden sm:table-cell"
+        } py-2.5 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-[#D4D4D8] whitespace-nowrap`}
+      >
+        {formatCompactUsd(item.volume24hUsd)}
+      </td>
+
+      {!compactSplit && (
+        <td className="hidden md:table-cell py-2.5 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-[#A1A1AA] whitespace-nowrap">
+          {formatCompactUsd(item.marketCapUsd)}
+        </td>
+      )}
+
+      <td className="py-2.5 pl-2 pr-3 sm:pr-4 text-right whitespace-nowrap">
+        <div className="inline-flex items-center justify-end gap-1">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenChart({
+                mint: item.mint,
+                coinId: item.id,
+                symbol: item.symbol,
+                name: item.name,
+                priceUsd: item.priceUsd,
+              });
+            }}
+            title={`Open ${item.symbol} chart`}
+            aria-label={`Open ${item.symbol} chart`}
+            className="min-h-[28px] px-2 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.14] border border-slate-200 dark:border-white/[0.08] text-[11px] font-medium text-slate-700 dark:text-[#D4D4D8] inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            <CandlestickChart className="w-3 h-3" />
+            {!compactSplit && <span className="hidden lg:inline">Chart</span>}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleSelect();
+            }}
+            className="min-h-[28px] px-2.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white dark:bg-white/[0.12] dark:hover:bg-white/[0.2] text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            <ShieldAlert className="w-3 h-3" />
+            <span>{item.mint ? "Audit" : "Swap"}</span>
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+});
+
+export const DexScreenerTable = memo(function DexScreenerTable({
   activeFeed,
   onFeedChange,
   selectedMint,
   selectedSymbol,
   onSelectToken,
+  onScanMint,
   onOpenChart,
   portfolio,
   refreshingPortfolio,
   onRefreshPortfolio,
+  walletContext,
+  onAuditWallet,
+  onOpenMandateDrawer,
+  onOpenAuthGate,
+  isOccluded = false,
+  compactSplit = false,
   studioProps,
 }: DexScreenerTableProps) {
   // Launches state (default live feed)
   const [launches, setLaunches] = useState<SolanaLaunchItem[]>([]);
   const [launchesLoading, setLaunchesLoading] = useState(true);
   const [launchesError, setLaunchesError] = useState<string | null>(null);
-  const [launchesFetchedAt, setLaunchesFetchedAt] = useState<string | null>(null);
+  const [launchesFetchedAt, setLaunchesFetchedAt] = useState<string | null>(
+    null
+  );
   const [launchFilter, setLaunchFilter] = useState<LaunchSubFilter>("all");
   const [minLiq, setMinLiq] = useState<number>(0);
   const [launchQuery, setLaunchQuery] = useState("");
-  const [launchSortKey, setLaunchSortKey] = useState<LaunchSortKey>("volume24h");
+  const [launchSortKey, setLaunchSortKey] =
+    useState<LaunchSortKey>("volume24h");
   const [launchSortDir, setLaunchSortDir] = useState<"asc" | "desc">("desc");
 
   // Trending & Flow (CoinGecko Solana radar)
@@ -188,81 +738,175 @@ export function DexScreenerTable({
   // Studio sub-tab when activeFeed === "studio"
   const [studioTab, setStudioTab] = useState<StudioTab>("briefs");
 
+  // Dismissible first-visit newcomer hint
+  const [tipDismissed, setTipDismissed] = useState<boolean>(readTipDismissed);
+
   // Cached Rug Scores keyed by mint for inline table visibility
   const [rugCacheMap, setRugCacheMap] = useState<Map<string, SolanaRugAnalysis>>(
     () => new Map(loadRecentRugScans().map((s) => [s.mint, s]))
   );
 
-  // Live auto-refresh controls + directional tick flashes + new arrival highlights
+  // Live auto-refresh controls + batched directional tick flashes + batched new arrival highlights
   const [isLiveStream, setIsLiveStream] = useState(true);
   const [isTabVisible, setIsTabVisible] = useState(() =>
     typeof document !== "undefined" ? !document.hidden : true
   );
-  const [priceFlashMap, setPriceFlashMap] = useState<Record<string, "up" | "down">>({});
-  const [newArrivalSet, setNewArrivalSet] = useState<Set<string>>(() => new Set());
+  const [priceFlashMap, setPriceFlashMap] = useState<
+    Record<string, "up" | "down">
+  >({});
+  const [newArrivalSet, setNewArrivalSet] = useState<Set<string>>(
+    () => new Set()
+  );
+
   const prevPricesRef = useRef<Map<string, number>>(new Map());
   const knownMintsRef = useRef<Set<string>>(new Set());
   const initialLaunchLoadedRef = useRef(false);
-  const flashTimersRef = useRef<Map<string, number>>(new Map());
-  const arrivalTimersRef = useRef<Map<string, number>>(new Map());
   const launchesInFlightRef = useRef(false);
   const pricesTickInFlightRef = useRef(false);
 
-  const triggerPriceFlash = useCallback((key: string, prevPrice: number, nextPrice: number) => {
-    if (!Number.isFinite(prevPrice) || !Number.isFinite(nextPrice) || prevPrice <= 0 || nextPrice <= 0) {
-      return;
+  // Single rolling sweep timer for price flashes and new arrivals
+  const flashEntriesRef = useRef<
+    Map<string, { dir: "up" | "down"; expiresAt: number }>
+  >(new Map());
+  const flashSweepTimerRef = useRef<number | null>(null);
+  const arrivalEntriesRef = useRef<Map<string, number>>(new Map());
+  const arrivalSweepTimerRef = useRef<number | null>(null);
+
+  const scheduleFlashSweep = useCallback(() => {
+    if (flashSweepTimerRef.current !== null) {
+      window.clearTimeout(flashSweepTimerRef.current);
+      flashSweepTimerRef.current = null;
     }
-    const relDiff = Math.abs(nextPrice - prevPrice) / prevPrice;
-    if (relDiff < 1e-6) return;
-    const dir: "up" | "down" = nextPrice > prevPrice ? "up" : "down";
-    setPriceFlashMap((prev) => ({ ...prev, [key]: dir }));
-    const existingTimer = flashTimersRef.current.get(key);
-    if (existingTimer) window.clearTimeout(existingTimer);
-    const timer = window.setTimeout(() => {
-      setPriceFlashMap((prev) => {
-        if (!prev[key]) return prev;
-        const copy = { ...prev };
-        delete copy[key];
-        return copy;
-      });
-      flashTimersRef.current.delete(key);
-    }, 850);
-    flashTimersRef.current.set(key, timer);
+    const entries = flashEntriesRef.current;
+    if (entries.size === 0) return;
+    let earliest = Infinity;
+    for (const val of entries.values()) {
+      if (val.expiresAt < earliest) earliest = val.expiresAt;
+    }
+    const delay = Math.max(40, earliest - Date.now());
+    flashSweepTimerRef.current = window.setTimeout(() => {
+      flashSweepTimerRef.current = null;
+      const now = Date.now();
+      let changed = false;
+      for (const [k, v] of entries.entries()) {
+        if (v.expiresAt <= now) {
+          entries.delete(k);
+          changed = true;
+        }
+      }
+      if (changed) {
+        const next: Record<string, "up" | "down"> = {};
+        for (const [k, v] of entries.entries()) {
+          next[k] = v.dir;
+        }
+        setPriceFlashMap(next);
+      }
+      if (entries.size > 0) {
+        scheduleFlashSweep();
+      }
+    }, delay);
   }, []);
 
-  const markNewArrival = useCallback((mint: string) => {
-    setNewArrivalSet((prev) => {
-      const next = new Set(prev);
-      next.add(mint);
-      return next;
-    });
-    const existingTimer = arrivalTimersRef.current.get(mint);
-    if (existingTimer) window.clearTimeout(existingTimer);
-    const timer = window.setTimeout(() => {
-      setNewArrivalSet((prev) => {
-        if (!prev.has(mint)) return prev;
-        const next = new Set(prev);
-        next.delete(mint);
-        return next;
-      });
-      arrivalTimersRef.current.delete(mint);
-    }, 9000);
-    arrivalTimersRef.current.set(mint, timer);
+  const batchPriceFlashes = useCallback(
+    (updates: Array<{ key: string; prev: number; next: number }>) => {
+      if (updates.length === 0) return;
+      const now = Date.now();
+      const entries = flashEntriesRef.current;
+      let changed = false;
+      for (const { key, prev, next } of updates) {
+        if (
+          !Number.isFinite(prev) ||
+          !Number.isFinite(next) ||
+          prev <= 0 ||
+          next <= 0
+        ) {
+          continue;
+        }
+        if (Math.abs(next - prev) / prev < 1e-6) continue;
+        const dir: "up" | "down" = next > prev ? "up" : "down";
+        entries.set(key, { dir, expiresAt: now + 850 });
+        changed = true;
+      }
+      if (!changed) return;
+      const snapshot: Record<string, "up" | "down"> = {};
+      for (const [k, v] of entries.entries()) {
+        snapshot[k] = v.dir;
+      }
+      setPriceFlashMap(snapshot);
+      scheduleFlashSweep();
+    },
+    [scheduleFlashSweep]
+  );
+
+  const scheduleArrivalSweep = useCallback(() => {
+    if (arrivalSweepTimerRef.current !== null) {
+      window.clearTimeout(arrivalSweepTimerRef.current);
+      arrivalSweepTimerRef.current = null;
+    }
+    const entries = arrivalEntriesRef.current;
+    if (entries.size === 0) return;
+    let earliest = Infinity;
+    for (const exp of entries.values()) {
+      if (exp < earliest) earliest = exp;
+    }
+    const delay = Math.max(100, earliest - Date.now());
+    arrivalSweepTimerRef.current = window.setTimeout(() => {
+      arrivalSweepTimerRef.current = null;
+      const now = Date.now();
+      let changed = false;
+      for (const [mint, exp] of entries.entries()) {
+        if (exp <= now) {
+          entries.delete(mint);
+          changed = true;
+        }
+      }
+      if (changed) {
+        setNewArrivalSet(new Set(entries.keys()));
+      }
+      if (entries.size > 0) {
+        scheduleArrivalSweep();
+      }
+    }, delay);
   }, []);
+
+  const batchNewArrivals = useCallback(
+    (mints: string[]) => {
+      if (mints.length === 0) return;
+      const expiresAt = Date.now() + 9_000;
+      const entries = arrivalEntriesRef.current;
+      for (const mint of mints) {
+        entries.set(mint, expiresAt);
+      }
+      setNewArrivalSet(new Set(entries.keys()));
+      scheduleArrivalSweep();
+    },
+    [scheduleArrivalSweep]
+  );
 
   useEffect(() => {
     const onVis = () => setIsTabVisible(!document.hidden);
     document.addEventListener("visibilitychange", onVis);
     return () => {
       document.removeEventListener("visibilitychange", onVis);
-      for (const t of flashTimersRef.current.values()) window.clearTimeout(t);
-      for (const t of arrivalTimersRef.current.values()) window.clearTimeout(t);
+      if (flashSweepTimerRef.current !== null) {
+        window.clearTimeout(flashSweepTimerRef.current);
+      }
+      if (arrivalSweepTimerRef.current !== null) {
+        window.clearTimeout(arrivalSweepTimerRef.current);
+      }
     };
   }, []);
 
   useEffect(() => {
+    let lastSig = "";
     const syncScans = () => {
-      setRugCacheMap(new Map(loadRecentRugScans().map((s) => [s.mint, s])));
+      const scans = loadRecentRugScans();
+      const sig = scans
+        .map((s) => `${s.mint}:${s.verdict.riskScore}`)
+        .join("|");
+      if (sig === lastSig) return;
+      lastSig = sig;
+      setRugCacheMap(new Map(scans.map((s) => [s.mint, s])));
     };
     window.addEventListener("henzy-state-updated", syncScans);
     window.addEventListener("henzy-rug-scan-saved", syncScans);
@@ -271,134 +915,6 @@ export function DexScreenerTable({
       window.removeEventListener("henzy-rug-scan-saved", syncScans);
     };
   }, []);
-
-  const loadLaunches = useCallback(
-    async (opts?: { background?: boolean; forceFresh?: boolean }) => {
-      if (launchesInFlightRef.current) return;
-      launchesInFlightRef.current = true;
-      const background = Boolean(opts?.background);
-      if (!background) {
-        setLaunchesLoading(true);
-        setLaunchesError(null);
-      }
-      try {
-        const res = await fetchSolanaNewLaunches({ forceFresh: opts?.forceFresh });
-        const incoming = res.items;
-
-        // Detect price ticks & newly discovered launches
-        const isSubsequentDiscovery = initialLaunchLoadedRef.current;
-        for (const item of incoming) {
-          const prevPx = prevPricesRef.current.get(item.mint);
-          if (prevPx !== undefined) {
-            triggerPriceFlash(item.mint, prevPx, item.priceUsd);
-          }
-          prevPricesRef.current.set(item.mint, item.priceUsd);
-
-          if (isSubsequentDiscovery && !knownMintsRef.current.has(item.mint)) {
-            markNewArrival(item.mint);
-          }
-          knownMintsRef.current.add(item.mint);
-        }
-        initialLaunchLoadedRef.current = true;
-
-        setLaunches((prev) => {
-          if (prev.length === 0) return incoming;
-          const incomingByMint = new Map(incoming.map((it) => [it.mint, it]));
-          // Keep newly incoming items + retain existing selected/held items not in latest top slice
-          const merged: SolanaLaunchItem[] = [...incoming];
-          for (const old of prev) {
-            if (incomingByMint.has(old.mint)) continue;
-            const heldOrSelected =
-              old.mint === selectedMint ||
-              portfolio.positions.some((p) => p.mint === old.mint);
-            if (heldOrSelected || merged.length < 48) {
-              merged.push(old);
-            }
-          }
-          return merged;
-        });
-        setLaunchesFetchedAt(res.fetchedAt);
-        setLaunchesError(null);
-      } catch (err) {
-        if (!background) {
-          setLaunchesError(
-            err instanceof Error
-              ? err.message
-              : "Unable to load live Solana DEX pairs."
-          );
-        }
-      } finally {
-        launchesInFlightRef.current = false;
-        if (!background) {
-          setLaunchesLoading(false);
-        }
-      }
-    },
-    [markNewArrival, portfolio.positions, selectedMint, triggerPriceFlash]
-  );
-
-  const loadRadar = useCallback(
-    async (opts?: { background?: boolean; forceFresh?: boolean }) => {
-      const background = Boolean(opts?.background);
-      if (!background) {
-        setRadarLoading(true);
-        setRadarError(null);
-      }
-      try {
-        const res = await fetchSolanaRadarData({ forceFresh: opts?.forceFresh });
-        for (const item of res.items) {
-          const key = `radar:${item.id}`;
-          const prevPx = prevPricesRef.current.get(key);
-          if (prevPx !== undefined) {
-            triggerPriceFlash(key, prevPx, item.priceUsd);
-          }
-          prevPricesRef.current.set(key, item.priceUsd);
-        }
-        setRadarItems(res.items);
-        setRadarFetchedAt(res.fetched_at);
-        setRadarError(null);
-      } catch (err) {
-        if (!background) {
-          setRadarError(
-            err instanceof Error ? err.message : "Unable to load Solana radar."
-          );
-        }
-      } finally {
-        if (!background) {
-          setRadarLoading(false);
-        }
-      }
-    },
-    [triggerPriceFlash]
-  );
-
-  useEffect(() => {
-    void loadLaunches();
-  }, [loadLaunches]);
-
-  useEffect(() => {
-    if (activeFeed === "trending" && radarItems.length === 0 && !radarLoading) {
-      void loadRadar();
-    }
-  }, [activeFeed, radarItems.length, radarLoading, loadRadar]);
-
-  const handleSortLaunches = (key: LaunchSortKey) => {
-    if (launchSortKey === key) {
-      setLaunchSortDir((d) => (d === "desc" ? "asc" : "desc"));
-    } else {
-      setLaunchSortKey(key);
-      setLaunchSortDir(key === "age" ? "asc" : "desc");
-    }
-  };
-
-  const handleSortRadar = (key: RadarSortKey) => {
-    if (radarSortKey === key) {
-      setRadarSortDir((d) => (d === "desc" ? "asc" : "desc"));
-    } else {
-      setRadarSortKey(key);
-      setRadarSortDir(key === "rank" ? "asc" : "desc");
-    }
-  };
 
   const visibleLaunches = useMemo(() => {
     const q = launchQuery.trim().toLowerCase();
@@ -446,22 +962,211 @@ export function DexScreenerTable({
       };
       return (getVal(a) - getVal(b)) * mult;
     });
-  }, [launches, launchFilter, minLiq, launchQuery, launchSortKey, launchSortDir]);
+  }, [
+    launches,
+    launchFilter,
+    minLiq,
+    launchQuery,
+    launchSortKey,
+    launchSortDir,
+  ]);
+
+  // Mutable refs keep 5s price ticks & 15s discovery timers rock-steady without re-subscribing
+  const launchesRef = useRef(launches);
+  launchesRef.current = launches;
+  const visibleLaunchesRef = useRef(visibleLaunches);
+  visibleLaunchesRef.current = visibleLaunches;
+  const selectedMintRef = useRef(selectedMint);
+  selectedMintRef.current = selectedMint;
+  const positionsRef = useRef(portfolio.positions);
+  positionsRef.current = portfolio.positions;
+  const onRefreshPortfolioRef = useRef(onRefreshPortfolio);
+  onRefreshPortfolioRef.current = onRefreshPortfolio;
+  const activeFeedRef = useRef(activeFeed);
+  activeFeedRef.current = activeFeed;
+
+  const loadLaunches = useCallback(
+    async (opts?: { background?: boolean; forceFresh?: boolean }) => {
+      if (launchesInFlightRef.current) return;
+      launchesInFlightRef.current = true;
+      const background = Boolean(opts?.background);
+      if (!background) {
+        setLaunchesLoading(true);
+        setLaunchesError(null);
+      }
+      try {
+        const res = await fetchSolanaNewLaunches({
+          forceFresh: opts?.forceFresh,
+        });
+        const incoming = res.items;
+
+        const isSubsequentDiscovery = initialLaunchLoadedRef.current;
+        const flashes: Array<{ key: string; prev: number; next: number }> = [];
+        const arrivals: string[] = [];
+
+        for (const item of incoming) {
+          const prevPx = prevPricesRef.current.get(item.mint);
+          if (prevPx !== undefined) {
+            flashes.push({ key: item.mint, prev: prevPx, next: item.priceUsd });
+          }
+          prevPricesRef.current.set(item.mint, item.priceUsd);
+
+          if (isSubsequentDiscovery && !knownMintsRef.current.has(item.mint)) {
+            arrivals.push(item.mint);
+          }
+          knownMintsRef.current.add(item.mint);
+        }
+        initialLaunchLoadedRef.current = true;
+
+        batchPriceFlashes(flashes);
+        batchNewArrivals(arrivals);
+
+        setLaunches((prev) => {
+          if (prev.length === 0) return incoming;
+          const prevByMint = new Map(prev.map((it) => [it.mint, it]));
+          const incomingByMint = new Map<string, SolanaLaunchItem>();
+          let anyChanged = false;
+
+          const merged: SolanaLaunchItem[] = incoming.map((inc, i) => {
+            incomingByMint.set(inc.mint, inc);
+            const existing = prevByMint.get(inc.mint);
+            if (existing && isLaunchUnchanged(existing, inc)) {
+              if (prev[i]?.mint !== existing.mint) anyChanged = true;
+              return existing;
+            }
+            anyChanged = true;
+            return inc;
+          });
+
+          const curSelected = selectedMintRef.current;
+          const curPositions = positionsRef.current;
+          for (const old of prev) {
+            if (incomingByMint.has(old.mint)) continue;
+            const heldOrSelected =
+              old.mint === curSelected ||
+              curPositions.some((p) => p.mint === old.mint);
+            if (heldOrSelected || merged.length < 48) {
+              if (prev[merged.length]?.mint !== old.mint) anyChanged = true;
+              merged.push(old);
+            } else {
+              anyChanged = true;
+            }
+          }
+
+          if (!anyChanged && merged.length === prev.length) {
+            return prev;
+          }
+          return merged;
+        });
+        setLaunchesFetchedAt(res.fetchedAt);
+        setLaunchesError(null);
+      } catch (err) {
+        if (!background) {
+          setLaunchesError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load live Solana DEX pairs."
+          );
+        }
+      } finally {
+        launchesInFlightRef.current = false;
+        if (!background) {
+          setLaunchesLoading(false);
+        }
+      }
+    },
+    [batchNewArrivals, batchPriceFlashes]
+  );
+
+  const loadRadar = useCallback(
+    async (opts?: { background?: boolean; forceFresh?: boolean }) => {
+      const background = Boolean(opts?.background);
+      if (!background) {
+        setRadarLoading(true);
+        setRadarError(null);
+      }
+      try {
+        const res = await fetchSolanaRadarData({
+          forceFresh: opts?.forceFresh,
+        });
+        const flashes: Array<{ key: string; prev: number; next: number }> = [];
+        for (const item of res.items) {
+          const key = `radar:${item.id}`;
+          const prevPx = prevPricesRef.current.get(key);
+          if (prevPx !== undefined) {
+            flashes.push({ key, prev: prevPx, next: item.priceUsd });
+          }
+          prevPricesRef.current.set(key, item.priceUsd);
+        }
+        batchPriceFlashes(flashes);
+        setRadarItems((prev) => {
+          if (prev.length === 0) return res.items;
+          const prevById = new Map(prev.map((it) => [it.id, it]));
+          let anyChanged = prev.length !== res.items.length;
+          const next = res.items.map((item, i) => {
+            const existing = prevById.get(item.id);
+            if (
+              existing &&
+              existing.priceUsd === item.priceUsd &&
+              existing.change24hPct === item.change24hPct &&
+              existing.volume24hUsd === item.volume24hUsd &&
+              existing.marketCapUsd === item.marketCapUsd &&
+              existing.marketCapRank === item.marketCapRank
+            ) {
+              if (prev[i]?.id !== existing.id) anyChanged = true;
+              return existing;
+            }
+            anyChanged = true;
+            return item;
+          });
+          return anyChanged ? next : prev;
+        });
+        setRadarFetchedAt(res.fetched_at);
+        setRadarError(null);
+      } catch (err) {
+        if (!background) {
+          setRadarError(
+            err instanceof Error ? err.message : "Unable to load Solana radar."
+          );
+        }
+      } finally {
+        if (!background) {
+          setRadarLoading(false);
+        }
+      }
+    },
+    [batchPriceFlashes]
+  );
+
+  useEffect(() => {
+    void loadLaunches();
+  }, [loadLaunches]);
+
+  useEffect(() => {
+    if (activeFeed === "trending" && radarItems.length === 0 && !radarLoading) {
+      void loadRadar();
+    }
+  }, [activeFeed, radarItems.length, radarLoading, loadRadar]);
 
   // 5-second live price ticker (syncs visible launches, audit drawer & open paper positions)
   const runLivePriceTick = useCallback(
     async (forceFresh = false) => {
       if (pricesTickInFlightRef.current) return;
+      const curSelected = selectedMintRef.current;
+      const curPositions = positionsRef.current;
+      const curVisible = visibleLaunchesRef.current;
+      const curLaunches = launchesRef.current;
+
       const mintSet = new Set<string>();
-      if (selectedMint) mintSet.add(selectedMint);
-      for (const pos of portfolio.positions) {
+      if (curSelected) mintSet.add(curSelected);
+      for (const pos of curPositions) {
         if (pos.mint) mintSet.add(pos.mint);
       }
-      for (const it of visibleLaunches) {
+      for (const it of curVisible) {
         if (mintSet.size >= 30) break;
         mintSet.add(it.mint);
       }
-      for (const it of launches) {
+      for (const it of curLaunches) {
         if (mintSet.size >= 30) break;
         mintSet.add(it.mint);
       }
@@ -473,32 +1178,43 @@ export function DexScreenerTable({
       try {
         const res = await fetchSolanaLivePrices(mintsToPoll, { forceFresh });
         const ticks = res.prices;
-        const tickCount = Object.keys(ticks).length;
-        if (tickCount === 0) return;
+        if (Object.keys(ticks).length === 0) return;
 
         const priceMapForPositions: Record<string, number> = {};
+        const flashes: Array<{ key: string; prev: number; next: number }> = [];
+
         for (const [mint, tick] of Object.entries(ticks)) {
           priceMapForPositions[mint] = tick.priceUsd;
           const prevPx = prevPricesRef.current.get(mint);
           if (prevPx !== undefined) {
-            triggerPriceFlash(mint, prevPx, tick.priceUsd);
+            flashes.push({ key: mint, prev: prevPx, next: tick.priceUsd });
           }
           prevPricesRef.current.set(mint, tick.priceUsd);
         }
 
-        // Flash open paper position marks if price ticked
-        for (const pos of portfolio.positions) {
+        let positionPriceMoved = false;
+        for (const pos of curPositions) {
           const nextPx = pos.mint ? priceMapForPositions[pos.mint] : undefined;
           if (nextPx && pos.current_price > 0) {
-            triggerPriceFlash(`pos:${pos.coin_id}`, pos.current_price, nextPx);
+            if (Math.abs(nextPx - pos.current_price) / pos.current_price >= 1e-6) {
+              positionPriceMoved = true;
+              flashes.push({
+                key: `pos:${pos.coin_id}`,
+                prev: pos.current_price,
+                next: nextPx,
+              });
+            }
           }
         }
 
-        setLaunches((prev) =>
-          prev.map((item) => {
+        batchPriceFlashes(flashes);
+
+        setLaunches((prev) => {
+          let anyChanged = false;
+          const next = prev.map((item) => {
             const tick = ticks[item.mint];
             if (!tick) return item;
-            return {
+            const candidate: SolanaLaunchItem = {
               ...item,
               priceUsd: tick.priceUsd,
               liquidityUsd: tick.liquidityUsd || item.liquidityUsd,
@@ -515,18 +1231,26 @@ export function DexScreenerTable({
               txns24h: tick.txns24h,
               pairAgeHours: tick.pairAgeHours ?? item.pairAgeHours,
             };
-          })
-        );
+            if (isLaunchUnchanged(item, candidate)) return item;
+            anyChanged = true;
+            return candidate;
+          });
+          return anyChanged ? next : prev;
+        });
+
         setLaunchesFetchedAt(res.fetchedAt);
 
         window.dispatchEvent(
           new CustomEvent("henzy-live-prices", {
-            detail: { pricesByMint: priceMapForPositions, fetchedAt: res.fetchedAt },
+            detail: {
+              pricesByMint: priceMapForPositions,
+              fetchedAt: res.fetchedAt,
+            },
           })
         );
 
-        if (portfolio.positions.length > 0) {
-          void onRefreshPortfolio(priceMapForPositions);
+        if (positionPriceMoved) {
+          void onRefreshPortfolioRef.current(priceMapForPositions);
         }
       } catch {
         // non-blocking background tick
@@ -534,26 +1258,20 @@ export function DexScreenerTable({
         pricesTickInFlightRef.current = false;
       }
     },
-    [
-      launches,
-      onRefreshPortfolio,
-      portfolio.positions,
-      selectedMint,
-      triggerPriceFlash,
-      visibleLaunches,
-    ]
+    [batchPriceFlashes]
   );
 
-  // Fast 5s price ticker + 15s steady launch / radar discovery scheduler
+  // Stable 5s price ticker + 15s launch/radar discovery (pauses when hidden, paused, or occluded by full-screen chat)
+  const streamActive = isLiveStream && isTabVisible && !isOccluded;
   useEffect(() => {
-    if (!isLiveStream || !isTabVisible) return;
+    if (!streamActive) return;
 
     const priceTimer = window.setInterval(() => {
       void runLivePriceTick(false);
     }, 5_000);
 
     const discoveryTimer = window.setInterval(() => {
-      if (activeFeed === "trending") {
+      if (activeFeedRef.current === "trending") {
         void loadRadar({ background: true });
       } else {
         void loadLaunches({ background: true });
@@ -564,22 +1282,39 @@ export function DexScreenerTable({
       window.clearInterval(priceTimer);
       window.clearInterval(discoveryTimer);
     };
-  }, [activeFeed, isLiveStream, isTabVisible, loadLaunches, loadRadar, runLivePriceTick]);
+  }, [streamActive, loadLaunches, loadRadar, runLivePriceTick]);
 
-  // Immediate catch-up tick when returning to tab or resuming Live mode
-  const prevStreamActiveRef = useRef(isLiveStream && isTabVisible);
+  // Immediate catch-up tick when returning from hidden tab, full-screen chat, or Pause
+  const prevStreamActiveRef = useRef(streamActive);
   useEffect(() => {
-    const activeNow = isLiveStream && isTabVisible;
-    if (activeNow && !prevStreamActiveRef.current) {
+    if (streamActive && !prevStreamActiveRef.current) {
       void runLivePriceTick(false);
-      if (activeFeed === "trending") {
+      if (activeFeedRef.current === "trending") {
         void loadRadar({ background: true });
       } else {
         void loadLaunches({ background: true });
       }
     }
-    prevStreamActiveRef.current = activeNow;
-  }, [activeFeed, isLiveStream, isTabVisible, loadLaunches, loadRadar, runLivePriceTick]);
+    prevStreamActiveRef.current = streamActive;
+  }, [streamActive, loadLaunches, loadRadar, runLivePriceTick]);
+
+  const handleSortLaunches = (key: LaunchSortKey) => {
+    if (launchSortKey === key) {
+      setLaunchSortDir((d) => (d === "desc" ? "asc" : "desc"));
+    } else {
+      setLaunchSortKey(key);
+      setLaunchSortDir(key === "age" ? "asc" : "desc");
+    }
+  };
+
+  const handleSortRadar = (key: RadarSortKey) => {
+    if (radarSortKey === key) {
+      setRadarSortDir((d) => (d === "desc" ? "asc" : "desc"));
+    } else {
+      setRadarSortKey(key);
+      setRadarSortDir(key === "rank" ? "asc" : "desc");
+    }
+  };
 
   const visibleRadar = useMemo(() => {
     const q = radarQuery.trim().toLowerCase();
@@ -623,66 +1358,91 @@ export function DexScreenerTable({
     });
   }, [radarItems, radarFilter, radarQuery, radarSortKey, radarSortDir]);
 
-  const feedTabs: Array<{ id: ScreenerFeedTab; label: string }> = [
-    { id: "launches", label: "New Pairs & Boosted" },
-    { id: "trending", label: "Trending & Flow" },
-    {
-      id: "positions",
-      label: `Positions (${portfolio.positions.length})`,
-    },
-    { id: "studio", label: "Briefs & Studio" },
-  ];
+  const handleDismissTip = () => {
+    setTipDismissed(true);
+    try {
+      localStorage.setItem(SCANNER_TIP_KEY, "1");
+    } catch {
+      // ignore storage quota failures
+    }
+  };
+
+  const isScannerFeed = activeFeed === "launches" || activeFeed === "trending";
+  const activeFetchedAt =
+    activeFeed === "launches" ? launchesFetchedAt : radarFetchedAt;
+  const activeCountLabel =
+    activeFeed === "launches"
+      ? `${visibleLaunches.length} pairs`
+      : `${visibleRadar.length} assets`;
 
   return (
     <section className="flex-1 min-w-0 h-full flex flex-col bg-slate-50 dark:bg-black overflow-hidden">
-      {/* Screener Top Feed Switcher + Filter Toolbar */}
-      <div className="shrink-0 px-3 sm:px-4 py-2.5 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0B0B0E] space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08] overflow-x-auto no-scrollbar">
-            {feedTabs.map((tab) => {
-              const active = activeFeed === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => onFeedChange(tab.id)}
-                  className={`min-h-[30px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
-                      : "text-slate-600 hover:text-slate-900 dark:text-[#8E8E98] dark:hover:text-white"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
+      {/* Unified Scanner Toolbar (only shown for New Launches / Trending feeds) */}
+      {isScannerFeed && (
+        <div className="shrink-0 px-3 sm:px-4 py-2.5 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0A0A0D] space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08] shrink-0">
+              <button
+                type="button"
+                onClick={() => onFeedChange("launches")}
+                className={`min-h-[28px] px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                  activeFeed === "launches"
+                    ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                    : "text-slate-600 hover:text-slate-900 dark:text-[#8E8E98] dark:hover:text-white"
+                }`}
+              >
+                New launches
+              </button>
+              <button
+                type="button"
+                onClick={() => onFeedChange("trending")}
+                className={`min-h-[28px] px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                  activeFeed === "trending"
+                    ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                    : "text-slate-600 hover:text-slate-900 dark:text-[#8E8E98] dark:hover:text-white"
+                }`}
+              >
+                Trending
+              </button>
+            </div>
 
-          {activeFeed === "launches" && (
-            <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-[#8E8E98] tabular-nums">
+            <CaQuickScanBar
+              onScanMint={onScanMint}
+              onSelectToken={onSelectToken}
+            />
+
+            <div className="flex items-center gap-2 ml-auto text-[11px] text-slate-500 dark:text-[#8E8E98] tabular-nums shrink-0">
+              <span className="hidden sm:inline whitespace-nowrap">
+                {activeCountLabel}
+                {!compactSplit && activeFetchedAt && (
+                  <span className="font-mono">
+                    {" "}
+                    ·{" "}
+                    {new Date(activeFetchedAt).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      second: "2-digit",
+                    })}
+                  </span>
+                )}
+              </span>
               <button
                 type="button"
                 onClick={() => setIsLiveStream((v) => !v)}
                 title={
                   isLiveStream
-                    ? "Live auto-refresh active (5s prices · 15s launches). Click to pause."
-                    : "Live updates paused. Click to resume 5s price ticker."
+                    ? "Live refresh active (5s prices, 15s discovery). Click to pause."
+                    : "Live refresh paused. Click to resume."
                 }
                 className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                  isLiveStream && isTabVisible
-                    ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300"
-                    : "bg-slate-100 dark:bg-white/[0.05] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-[#8E8E98]"
+                  streamActive
+                    ? "border-emerald-500/30 text-emerald-700 dark:text-emerald-300 bg-emerald-500/[0.06]"
+                    : "border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-[#8E8E98] bg-slate-50 dark:bg-white/[0.04]"
                 }`}
               >
                 {isLiveStream ? (
                   <>
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        isTabVisible
-                          ? "bg-emerald-500 animate-pulse"
-                          : "bg-slate-400"
-                      }`}
-                    />
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                     <span>Live</span>
                     <Pause className="w-2.5 h-2.5 opacity-70" />
                   </>
@@ -693,129 +1453,103 @@ export function DexScreenerTable({
                   </>
                 )}
               </button>
-              <span className="whitespace-nowrap">{visibleLaunches.length} Solana DEX pairs</span>
-              {launchesFetchedAt && (
-                <span className="hidden sm:inline font-mono">
-                  ·{" "}
-                  {new Date(launchesFetchedAt).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    second: "2-digit",
-                  })}
-                </span>
-              )}
               <button
                 type="button"
                 onClick={() => {
-                  void loadLaunches({ forceFresh: true });
-                  void runLivePriceTick(true);
+                  if (activeFeed === "launches") {
+                    void loadLaunches({ forceFresh: true });
+                    void runLivePriceTick(true);
+                  } else {
+                    void loadRadar({ forceFresh: true });
+                  }
                 }}
-                disabled={launchesLoading}
-                className="min-h-[30px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] border border-slate-200 dark:border-white/[0.08] text-xs font-medium text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                disabled={
+                  activeFeed === "launches" ? launchesLoading : radarLoading
+                }
+                aria-label="Refresh feed"
+                title="Refresh now"
+                className="min-h-[28px] min-w-[28px] px-2 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-white/[0.05] dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/[0.08] text-slate-700 dark:text-white inline-flex items-center justify-center whitespace-nowrap shrink-0 transition-colors"
               >
                 <RefreshCw
-                  className={`w-3 h-3 ${launchesLoading ? "animate-spin" : ""}`}
+                  className={`w-3 h-3 ${
+                    (activeFeed === "launches" ? launchesLoading : radarLoading)
+                      ? "animate-spin"
+                      : ""
+                  }`}
                 />
-                <span>Refresh</span>
               </button>
             </div>
-          )}
+          </div>
 
-          {activeFeed === "trending" && (
-            <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-[#8E8E98] tabular-nums">
-              <button
-                type="button"
-                onClick={() => setIsLiveStream((v) => !v)}
-                className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                  isLiveStream && isTabVisible
-                    ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300"
-                    : "bg-slate-100 dark:bg-white/[0.05] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-[#8E8E98]"
-                }`}
-              >
-                {isLiveStream ? (
-                  <>
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                    <span>Live</span>
-                    <Pause className="w-2.5 h-2.5 opacity-70" />
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-2.5 h-2.5" />
-                    <span>Paused</span>
-                  </>
-                )}
-              </button>
-              <span>{visibleRadar.length} tracked assets</span>
-              {radarFetchedAt && (
-                <span className="hidden sm:inline font-mono">
-                  ·{" "}
-                  {new Date(radarFetchedAt).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    second: "2-digit",
-                  })}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => void loadRadar({ forceFresh: true })}
-                disabled={radarLoading}
-                className="min-h-[30px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] border border-slate-200 dark:border-white/[0.08] text-xs font-medium text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <RefreshCw
-                  className={`w-3 h-3 ${radarLoading ? "animate-spin" : ""}`}
+          {activeFeed === "launches" ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
+                  {(
+                    [
+                      { id: "all", label: "All" },
+                      { id: "new", label: "New <48h" },
+                      { id: "boosted", label: "Boosted" },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setLaunchFilter(tab.id)}
+                      className={`min-h-[26px] px-2.5 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                        launchFilter === tab.id
+                          ? "bg-white dark:bg-[#18181D] text-slate-900 dark:text-white font-semibold"
+                          : "text-slate-500 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                <select
+                  value={minLiq}
+                  onChange={(e) => setMinLiq(Number(e.target.value))}
+                  aria-label="Minimum liquidity filter"
+                  className="min-h-[28px] px-2.5 rounded-lg bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.08] text-[11px] font-medium text-slate-700 dark:text-[#D4D4D8] focus:outline-none"
+                >
+                  <option value={0}>Any liquidity</option>
+                  <option value={5000}>$5K+ liquidity</option>
+                  <option value={25000}>$25K+ liquidity</option>
+                  <option value={100000}>$100K+ liquidity</option>
+                </select>
+              </div>
+
+              <div className="relative flex-1 sm:flex-initial sm:w-52 min-w-[150px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 dark:text-[#71717A] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={launchQuery}
+                  onChange={(e) => setLaunchQuery(e.target.value)}
+                  placeholder="Filter pairs..."
+                  aria-label="Filter visible pairs"
+                  className="w-full min-h-[28px] pl-8 pr-3 rounded-lg bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.08] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#71717A] focus:outline-none focus:border-slate-400 dark:focus:border-white/30"
                 />
-                <span>Refresh</span>
-              </button>
+              </div>
             </div>
-          )}
-
-          {activeFeed === "positions" && (
-            <div className="flex items-center gap-2.5 text-xs tabular-nums">
-              <span className="text-slate-500 dark:text-[#8E8E98]">
-                Equity{" "}
-                <strong className="text-slate-900 dark:text-white">
-                  ${portfolio.total_value.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                </strong>{" "}
-                · Cash{" "}
-                <strong className="text-slate-900 dark:text-white">
-                  ${portfolio.cash.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                </strong>
-              </span>
-              <button
-                type="button"
-                onClick={() => void onRefreshPortfolio()}
-                disabled={refreshingPortfolio}
-                className="min-h-[30px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] border border-slate-200 dark:border-white/[0.08] text-xs font-medium text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <RefreshCw
-                  className={`w-3 h-3 ${refreshingPortfolio ? "animate-spin" : ""}`}
-                />
-                <span>Mark Prices</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Feed-Specific Filter Controls */}
-        {activeFeed === "launches" && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08] overflow-x-auto no-scrollbar">
                 {(
                   [
-                    { id: "all", label: "All Pairs" },
-                    { id: "new", label: "New (<48h)" },
-                    { id: "boosted", label: "Boosted" },
+                    { id: "all", label: "All flow" },
+                    { id: "trending", label: "Trending" },
+                    { id: "meme", label: "Memes" },
+                    { id: "solana_ecosystem", label: "Solana SPL" },
                   ] as const
                 ).map((tab) => (
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setLaunchFilter(tab.id)}
-                    className={`min-h-[28px] px-2.5 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
-                      launchFilter === tab.id
-                        ? "bg-white dark:bg-[#18181D] text-slate-900 dark:text-white font-semibold shadow-xs dark:shadow-none"
+                    onClick={() => setRadarFilter(tab.id)}
+                    className={`min-h-[26px] px-2.5 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                      radarFilter === tab.id
+                        ? "bg-white dark:bg-[#18181D] text-slate-900 dark:text-white font-semibold"
                         : "text-slate-500 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
                     }`}
                   >
@@ -824,71 +1558,39 @@ export function DexScreenerTable({
                 ))}
               </div>
 
-              <select
-                value={minLiq}
-                onChange={(e) => setMinLiq(Number(e.target.value))}
-                aria-label="Minimum liquidity filter"
-                className="min-h-[30px] px-2.5 rounded-lg bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.08] text-[11px] font-medium text-slate-700 dark:text-[#D4D4D8] focus:outline-none"
-              >
-                <option value={0}>Any Liquidity</option>
-                <option value={5000}>$5K+ Liquidity</option>
-                <option value={25000}>$25K+ Liquidity</option>
-                <option value={100000}>$100K+ Liquidity</option>
-              </select>
+              <div className="relative flex-1 sm:flex-initial sm:w-52 min-w-[150px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 dark:text-[#71717A] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={radarQuery}
+                  onChange={(e) => setRadarQuery(e.target.value)}
+                  placeholder="Filter assets..."
+                  aria-label="Filter visible trending assets"
+                  className="w-full min-h-[28px] pl-8 pr-3 rounded-lg bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.08] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#71717A] focus:outline-none focus:border-slate-400 dark:focus:border-white/30"
+                />
+              </div>
             </div>
+          )}
+        </div>
+      )}
 
-            <div className="relative flex-1 sm:flex-initial sm:w-64 min-w-[180px]">
-              <Search className="w-3.5 h-3.5 text-slate-400 dark:text-[#71717A] absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={launchQuery}
-                onChange={(e) => setLaunchQuery(e.target.value)}
-                placeholder="Filter pairs by ticker, DEX, or CA..."
-                className="w-full min-h-[30px] pl-8 pr-3 rounded-lg bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.08] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#71717A] focus:outline-none focus:border-slate-400 dark:focus:border-white/30"
-              />
-            </div>
-          </div>
-        )}
-
-        {activeFeed === "trending" && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08] overflow-x-auto no-scrollbar">
-              {(
-                [
-                  { id: "all", label: "All Flow" },
-                  { id: "trending", label: "CG Trending" },
-                  { id: "meme", label: "Memes" },
-                  { id: "solana_ecosystem", label: "Solana SPL" },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setRadarFilter(tab.id)}
-                  className={`min-h-[28px] px-2.5 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
-                    radarFilter === tab.id
-                      ? "bg-white dark:bg-[#18181D] text-slate-900 dark:text-white font-semibold shadow-xs dark:shadow-none"
-                      : "text-slate-500 dark:text-[#8E8E98] hover:text-slate-900 dark:hover:text-white"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="relative flex-1 sm:flex-initial sm:w-56 min-w-[160px]">
-              <Search className="w-3.5 h-3.5 text-slate-400 dark:text-[#71717A] absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={radarQuery}
-                onChange={(e) => setRadarQuery(e.target.value)}
-                placeholder="Filter ticker or name..."
-                className="w-full min-h-[30px] pl-8 pr-3 rounded-lg bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.08] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#71717A] focus:outline-none focus:border-slate-400 dark:focus:border-white/30"
-              />
-            </div>
-          </div>
-        )}
-      </div>
+      {/* One-line dismissible newcomer tip */}
+      {isScannerFeed && !selectedMint && !tipDismissed && (
+        <div className="shrink-0 px-3 sm:px-4 py-1.5 border-b border-slate-200/80 dark:border-white/[0.06] bg-slate-50 dark:bg-[#0D0D11] flex items-center justify-between gap-3 text-[11px] text-slate-600 dark:text-[#A1A1AA]">
+          <span>
+            Click any pair or paste a Solana mint above to open its rug audit
+            and paper swap drawer.
+          </span>
+          <button
+            type="button"
+            onClick={handleDismissTip}
+            aria-label="Dismiss tip"
+            className="p-0.5 text-slate-400 hover:text-slate-700 dark:text-[#71717A] dark:hover:text-white shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* BODY: FEED 1 — LIVE NEW PAIRS & BOOSTED RUNNERS TABLE */}
       {activeFeed === "launches" && (
@@ -898,20 +1600,19 @@ export function DexScreenerTable({
               {Array.from({ length: 10 }).map((_, idx) => (
                 <div
                   key={idx}
-                  className="h-[44px] px-4 flex items-center justify-between gap-4 animate-pulse"
+                  className="h-[46px] px-4 flex items-center justify-between gap-4"
                 >
                   <div className="flex items-center gap-3">
-                    <div className="w-6 h-6 rounded-full bg-slate-200 dark:bg-white/[0.08]" />
-                    <div className="space-y-1">
-                      <div className="h-3 w-24 rounded bg-slate-200 dark:bg-white/[0.08]" />
-                      <div className="h-2.5 w-32 rounded bg-slate-100 dark:bg-white/[0.05]" />
+                    <div className="w-6 h-6 rounded-full bg-slate-200/80 dark:bg-white/[0.07]" />
+                    <div className="space-y-1.5">
+                      <div className="h-3 w-24 rounded bg-slate-200/80 dark:bg-white/[0.07]" />
+                      <div className="h-2.5 w-32 rounded bg-slate-100 dark:bg-white/[0.04]" />
                     </div>
                   </div>
                   <div className="flex items-center gap-6">
-                    <div className="h-3 w-14 rounded bg-slate-200 dark:bg-white/[0.07]" />
-                    <div className="h-3 w-12 rounded bg-slate-100 dark:bg-white/[0.05]" />
-                    <div className="h-3 w-14 rounded bg-slate-100 dark:bg-white/[0.05]" />
-                    <div className="h-3 w-14 rounded bg-slate-100 dark:bg-white/[0.05]" />
+                    <div className="h-3 w-14 rounded bg-slate-200/70 dark:bg-white/[0.06]" />
+                    <div className="h-3 w-12 rounded bg-slate-100 dark:bg-white/[0.04]" />
+                    <div className="h-3 w-14 rounded bg-slate-100 dark:bg-white/[0.04]" />
                   </div>
                 </div>
               ))}
@@ -926,7 +1627,7 @@ export function DexScreenerTable({
                 onClick={() => void loadLaunches()}
                 className="min-h-[34px] px-3.5 rounded-lg bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black text-xs font-semibold"
               >
-                Retry Live Feed
+                Retry live feed
               </button>
             </div>
           ) : launches.length === 0 ? (
@@ -935,14 +1636,15 @@ export function DexScreenerTable({
                 No live Solana pairs loaded yet
               </div>
               <p className="text-xs text-slate-500 dark:text-[#8E8E98]">
-                Upstream DexScreener and pool feeds returned an empty batch. Retry to fetch the latest pairs.
+                Upstream DexScreener and pool feeds returned an empty batch.
+                Retry to fetch the latest pairs.
               </p>
               <button
                 type="button"
                 onClick={() => void loadLaunches()}
                 className="min-h-[34px] px-3.5 rounded-lg bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black text-xs font-semibold"
               >
-                Retry Live Feed
+                Retry live feed
               </button>
             </div>
           ) : visibleLaunches.length === 0 ? (
@@ -951,7 +1653,8 @@ export function DexScreenerTable({
                 No Solana pairs match your filters
               </div>
               <p className="text-xs text-slate-500 dark:text-[#8E8E98]">
-                Lower the minimum liquidity threshold or clear your search query to restore live DexScreener pairs.
+                Lower the minimum liquidity threshold or clear your search query
+                to restore live pairs.
               </p>
               <button
                 type="button"
@@ -962,17 +1665,17 @@ export function DexScreenerTable({
                 }}
                 className="min-h-[34px] px-3.5 rounded-lg bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black text-xs font-semibold"
               >
-                Reset Filters
+                Reset filters
               </button>
             </div>
           ) : (
             <table className="w-full border-collapse text-left">
-              <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-[#0B0B0E]/95 backdrop-blur-md border-b border-slate-200 dark:border-white/[0.08] text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-[#8E8E98]">
+              <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-[#0A0A0D] border-b border-slate-200 dark:border-white/[0.08] text-[11px] font-medium text-slate-500 dark:text-[#8E8E98]">
                 <tr>
-                  <th className="py-2.5 pl-3 sm:pl-4 pr-2 whitespace-nowrap">
-                    Token / Pair
+                  <th className="py-2 pl-3 sm:pl-4 pr-2 whitespace-nowrap font-medium">
+                    Token
                   </th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">
+                  <th className="py-2 px-2 text-right whitespace-nowrap font-medium">
                     <button
                       type="button"
                       onClick={() => handleSortLaunches("age")}
@@ -985,7 +1688,7 @@ export function DexScreenerTable({
                       />
                     </button>
                   </th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">
+                  <th className="py-2 px-2 text-right whitespace-nowrap font-medium">
                     <button
                       type="button"
                       onClick={() => handleSortLaunches("price")}
@@ -998,20 +1701,22 @@ export function DexScreenerTable({
                       />
                     </button>
                   </th>
-                  <th className="hidden xl:table-cell py-2.5 px-2 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => handleSortLaunches("change5m")}
-                      className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
-                    >
-                      <span>5m</span>
-                      <SortIcon
-                        active={launchSortKey === "change5m"}
-                        dir={launchSortDir}
-                      />
-                    </button>
-                  </th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">
+                  {!compactSplit && (
+                    <th className="hidden xl:table-cell py-2 px-2 text-right whitespace-nowrap font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSortLaunches("change5m")}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
+                      >
+                        <span>5m</span>
+                        <SortIcon
+                          active={launchSortKey === "change5m"}
+                          dir={launchSortDir}
+                        />
+                      </button>
+                    </th>
+                  )}
+                  <th className="py-2 px-2 text-right whitespace-nowrap font-medium">
                     <button
                       type="button"
                       onClick={() => handleSortLaunches("change1h")}
@@ -1024,46 +1729,52 @@ export function DexScreenerTable({
                       />
                     </button>
                   </th>
-                  <th className="hidden 2xl:table-cell py-2.5 px-2 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => handleSortLaunches("change6h")}
-                      className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
-                    >
-                      <span>6h</span>
-                      <SortIcon
-                        active={launchSortKey === "change6h"}
-                        dir={launchSortDir}
-                      />
-                    </button>
-                  </th>
-                  <th className="hidden md:table-cell py-2.5 px-2 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => handleSortLaunches("change24h")}
-                      className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
-                    >
-                      <span>24h</span>
-                      <SortIcon
-                        active={launchSortKey === "change24h"}
-                        dir={launchSortDir}
-                      />
-                    </button>
-                  </th>
-                  <th className="hidden lg:table-cell py-2.5 px-2 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => handleSortLaunches("txns")}
-                      className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
-                    >
-                      <span>1h Txns</span>
-                      <SortIcon
-                        active={launchSortKey === "txns"}
-                        dir={launchSortDir}
-                      />
-                    </button>
-                  </th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">
+                  {!compactSplit && (
+                    <th className="hidden 2xl:table-cell py-2 px-2 text-right whitespace-nowrap font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSortLaunches("change6h")}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
+                      >
+                        <span>6h</span>
+                        <SortIcon
+                          active={launchSortKey === "change6h"}
+                          dir={launchSortDir}
+                        />
+                      </button>
+                    </th>
+                  )}
+                  {!compactSplit && (
+                    <th className="hidden md:table-cell py-2 px-2 text-right whitespace-nowrap font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSortLaunches("change24h")}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
+                      >
+                        <span>24h</span>
+                        <SortIcon
+                          active={launchSortKey === "change24h"}
+                          dir={launchSortDir}
+                        />
+                      </button>
+                    </th>
+                  )}
+                  {!compactSplit && (
+                    <th className="hidden lg:table-cell py-2 px-2 text-right whitespace-nowrap font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSortLaunches("txns")}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
+                      >
+                        <span>1h txns</span>
+                        <SortIcon
+                          active={launchSortKey === "txns"}
+                          dir={launchSortDir}
+                        />
+                      </button>
+                    </th>
+                  )}
+                  <th className="py-2 px-2 text-right whitespace-nowrap font-medium">
                     <button
                       type="button"
                       onClick={() => handleSortLaunches("liquidity")}
@@ -1076,266 +1787,61 @@ export function DexScreenerTable({
                       />
                     </button>
                   </th>
-                  <th className="hidden sm:table-cell py-2.5 px-2 text-right whitespace-nowrap">
+                  <th
+                    className={`${
+                      compactSplit
+                        ? "hidden 2xl:table-cell"
+                        : "hidden sm:table-cell"
+                    } py-2 px-2 text-right whitespace-nowrap font-medium`}
+                  >
                     <button
                       type="button"
                       onClick={() => handleSortLaunches("volume24h")}
                       className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
                     >
-                      <span>24h Vol</span>
+                      <span>24h vol</span>
                       <SortIcon
                         active={launchSortKey === "volume24h"}
                         dir={launchSortDir}
                       />
                     </button>
                   </th>
-                  <th className="hidden md:table-cell py-2.5 px-2 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => handleSortLaunches("fdv")}
-                      className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
-                    >
-                      <span>FDV / MCap</span>
-                      <SortIcon
-                        active={launchSortKey === "fdv"}
-                        dir={launchSortDir}
-                      />
-                    </button>
-                  </th>
-                  <th className="py-2.5 pl-2 pr-3 sm:pr-4 text-right whitespace-nowrap">
+                  {!compactSplit && (
+                    <th className="hidden md:table-cell py-2 px-2 text-right whitespace-nowrap font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSortLaunches("fdv")}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
+                      >
+                        <span>FDV / MCap</span>
+                        <SortIcon
+                          active={launchSortKey === "fdv"}
+                          dir={launchSortDir}
+                        />
+                      </button>
+                    </th>
+                  )}
+                  <th className="py-2 pl-2 pr-3 sm:pr-4 text-right whitespace-nowrap font-medium">
                     Actions
                   </th>
                 </tr>
               </thead>
 
               <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06] text-xs">
-                {visibleLaunches.map((item, idx) => {
-                  const isSelected = selectedMint === item.mint;
-                  const cachedScan = rugCacheMap.get(item.mint);
-                  const isNewArrival = newArrivalSet.has(item.mint);
-                  const priceFlash = priceFlashMap[item.mint];
-                  const total1hTxns = item.txns1h.buys + item.txns1h.sells;
-                  const buyPct =
-                    total1hTxns > 0
-                      ? Math.round((item.txns1h.buys / total1hTxns) * 100)
-                      : 50;
-
-                  return (
-                    <tr
-                      key={item.pairAddress || item.mint}
-                      onClick={() =>
-                        onSelectToken({
-                          mint: item.mint,
-                          coinId: normalizeCoinId(item.symbol),
-                          symbol: item.symbol,
-                          name: item.name,
-                          priceUsd: item.priceUsd,
-                          launchItem: item,
-                          defaultTab: "rug",
-                        })
-                      }
-                      className={`cursor-pointer transition-colors duration-300 ${
-                        isSelected
-                          ? "bg-slate-100 dark:bg-white/[0.08]"
-                          : isNewArrival
-                            ? "bg-emerald-500/[0.08] dark:bg-emerald-500/[0.11] hover:bg-emerald-500/[0.12]"
-                            : "hover:bg-slate-50 dark:hover:bg-white/[0.03]"
-                      }`}
-                    >
-                      {/* Token / Pair Identity */}
-                      <td className="py-2 pl-3 sm:pl-4 pr-2 max-w-[230px]">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-[#71717A] w-5 shrink-0">
-                            {idx + 1}
-                          </span>
-                          {item.iconUrl ? (
-                            <img
-                              src={item.iconUrl}
-                              alt=""
-                              className="w-6 h-6 rounded-full object-cover bg-slate-100 dark:bg-white/[0.06] shrink-0"
-                              loading="lazy"
-                            />
-                          ) : (
-                            <div className="w-6 h-6 rounded-full bg-slate-200 dark:bg-white/[0.1] text-[10px] font-bold text-slate-700 dark:text-white flex items-center justify-center shrink-0">
-                              {item.symbol.slice(0, 2)}
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="font-bold text-slate-900 dark:text-white truncate">
-                                {item.symbol}
-                              </span>
-                              <span className="text-[11px] text-slate-400 dark:text-[#71717A] truncate">
-                                / SOL
-                              </span>
-                              {isNewArrival && (
-                                <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
-                                  · Just listed
-                                </span>
-                              )}
-                              {item.boostsCount > 0 && (
-                                <span
-                                  title={`${item.boostsCount} active DexScreener boosts`}
-                                  className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300 tabular-nums shrink-0"
-                                >
-                                  <Flame className="w-3 h-3" />
-                                  {item.boostsCount}
-                                </span>
-                              )}
-                              {cachedScan && (
-                                <span
-                                  className={`text-[10px] font-mono font-semibold tabular-nums shrink-0 ${scoreColor(
-                                    cachedScan.verdict.riskScore
-                                  )}`}
-                                  title={`Cached AI Rug Score: ${cachedScan.verdict.riskScore}/100`}
-                                >
-                                  · {cachedScan.verdict.riskScore}/100
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[11px] text-slate-500 dark:text-[#8E8E98] truncate">
-                              {item.name} · {item.dexId}
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-
-                      {/* Age */}
-                      <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-[#A1A1AA] whitespace-nowrap">
-                        {formatAge(item.pairAgeHours)}
-                      </td>
-
-                      {/* Price (flashes emerald/crimson on directional tick) */}
-                      <td
-                        className={`py-2 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap transition-colors duration-200 rounded-sm ${
-                          priceFlash === "up"
-                            ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                            : priceFlash === "down"
-                              ? "bg-red-500/15 text-red-600 dark:text-red-300"
-                              : "text-slate-900 dark:text-white"
-                        }`}
-                      >
-                        {formatPriceUsd(item.priceUsd)}
-                      </td>
-
-                      {/* 5m % */}
-                      <td
-                        className={`hidden xl:table-cell py-2 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap ${pctColor(
-                          item.priceChange5m
-                        )}`}
-                      >
-                        {formatPct(item.priceChange5m)}
-                      </td>
-
-                      {/* 1h % */}
-                      <td
-                        className={`py-2 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap ${pctColor(
-                          item.priceChange1h
-                        )}`}
-                      >
-                        {formatPct(item.priceChange1h)}
-                      </td>
-
-                      {/* 6h % */}
-                      <td
-                        className={`hidden 2xl:table-cell py-2 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap ${pctColor(
-                          item.priceChange6h
-                        )}`}
-                      >
-                        {formatPct(item.priceChange6h)}
-                      </td>
-
-                      {/* 24h % */}
-                      <td
-                        className={`hidden md:table-cell py-2 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap ${pctColor(
-                          item.priceChange24h
-                        )}`}
-                      >
-                        {formatPct(item.priceChange24h)}
-                      </td>
-
-                      {/* 1h Txns + Buy/Sell Flow Bar */}
-                      <td className="hidden lg:table-cell py-2 px-2 text-right tabular-nums whitespace-nowrap">
-                        <div className="inline-flex flex-col items-end gap-1">
-                          <span className="font-mono text-[11px] text-slate-700 dark:text-[#D4D4D8]">
-                            {total1hTxns.toLocaleString()}
-                          </span>
-                          <div className="w-16 h-1 rounded-full bg-red-500/30 dark:bg-red-500/40 overflow-hidden">
-                            <div
-                              className="h-full bg-emerald-500 dark:bg-emerald-400"
-                              style={{ width: `${buyPct}%` }}
-                            />
-                          </div>
-                        </div>
-                      </td>
-
-                      {/* Liquidity */}
-                      <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-800 dark:text-[#E4E4E7] whitespace-nowrap">
-                        {formatCompactUsd(item.liquidityUsd)}
-                      </td>
-
-                      {/* 24h Volume */}
-                      <td className="hidden sm:table-cell py-2 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-[#D4D4D8] whitespace-nowrap">
-                        {formatCompactUsd(item.volume24hUsd)}
-                      </td>
-
-                      {/* FDV / MCap */}
-                      <td className="hidden md:table-cell py-2 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-[#A1A1AA] whitespace-nowrap">
-                        {formatCompactUsd(item.marketCapUsd || item.fdvUsd)}
-                      </td>
-
-                      {/* Click-Only Chart + Audit Actions */}
-                      <td className="py-2 pl-2 pr-3 sm:pr-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenChart({
-                                mint: item.mint,
-                                pairAddress: item.pairAddress,
-                                launchItem: item,
-                                coinId: normalizeCoinId(item.symbol),
-                                symbol: item.symbol,
-                                name: item.name,
-                                priceUsd: item.priceUsd,
-                              });
-                            }}
-                            title={`Open ${item.symbol} chart`}
-                            aria-label={`Open ${item.symbol} chart`}
-                            className="min-h-[28px] px-2 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.14] border border-slate-200 dark:border-white/[0.08] text-[11px] font-medium text-slate-700 dark:text-[#D4D4D8] inline-flex items-center gap-1 whitespace-nowrap"
-                          >
-                            <CandlestickChart className="w-3 h-3" />
-                            <span className="hidden xl:inline">Chart</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSelectToken({
-                                mint: item.mint,
-                                coinId: normalizeCoinId(item.symbol),
-                                symbol: item.symbol,
-                                name: item.name,
-                                priceUsd: item.priceUsd,
-                                launchItem: item,
-                                defaultTab: "rug",
-                              });
-                            }}
-                            className={`min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap ${
-                              isSelected
-                                ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black"
-                                : "bg-slate-900/90 hover:bg-slate-900 text-white dark:bg-white/[0.12] dark:hover:bg-white/[0.2] dark:text-white"
-                            }`}
-                          >
-                            <ShieldAlert className="w-3 h-3" />
-                            <span>Audit</span>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {visibleLaunches.map((item, idx) => (
+                  <LaunchTableRow
+                    key={item.pairAddress || item.mint}
+                    item={item}
+                    index={idx}
+                    isSelected={selectedMint === item.mint}
+                    isNewArrival={newArrivalSet.has(item.mint)}
+                    priceFlash={priceFlashMap[item.mint]}
+                    riskScore={rugCacheMap.get(item.mint)?.verdict.riskScore}
+                    compactSplit={compactSplit}
+                    onSelectToken={onSelectToken}
+                    onOpenChart={onOpenChart}
+                  />
+                ))}
               </tbody>
             </table>
           )}
@@ -1350,11 +1856,11 @@ export function DexScreenerTable({
               {Array.from({ length: 8 }).map((_, idx) => (
                 <div
                   key={idx}
-                  className="h-[44px] px-4 flex items-center justify-between animate-pulse"
+                  className="h-[46px] px-4 flex items-center justify-between"
                 >
-                  <div className="h-3 w-36 rounded bg-slate-200 dark:bg-white/[0.08]" />
-                  <div className="h-3 w-20 rounded bg-slate-100 dark:bg-white/[0.05]" />
-                  <div className="h-3 w-16 rounded bg-slate-100 dark:bg-white/[0.05]" />
+                  <div className="h-3 w-36 rounded bg-slate-200/80 dark:bg-white/[0.07]" />
+                  <div className="h-3 w-20 rounded bg-slate-100 dark:bg-white/[0.04]" />
+                  <div className="h-3 w-16 rounded bg-slate-100 dark:bg-white/[0.04]" />
                 </div>
               ))}
             </div>
@@ -1368,34 +1874,37 @@ export function DexScreenerTable({
                 onClick={() => void loadRadar()}
                 className="min-h-[34px] px-3.5 rounded-lg bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black text-xs font-semibold"
               >
-                Retry Radar
+                Retry radar
               </button>
             </div>
           ) : visibleRadar.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500 dark:text-[#8E8E98]">
-              No trending Solana assets matched "{radarQuery || radarFilter}".
+              No trending Solana assets matched &ldquo;
+              {radarQuery || radarFilter}&rdquo;.
             </div>
           ) : (
             <table className="w-full border-collapse text-left">
-              <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-[#0B0B0E]/95 backdrop-blur-md border-b border-slate-200 dark:border-white/[0.08] text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-[#8E8E98]">
+              <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-[#0A0A0D] border-b border-slate-200 dark:border-white/[0.08] text-[11px] font-medium text-slate-500 dark:text-[#8E8E98]">
                 <tr>
-                  <th className="py-2.5 pl-3 sm:pl-4 pr-2 whitespace-nowrap">
+                  <th className="py-2 pl-3 sm:pl-4 pr-2 whitespace-nowrap font-medium">
                     Token
                   </th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => handleSortRadar("rank")}
-                      className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
-                    >
-                      <span>Rank</span>
-                      <SortIcon
-                        active={radarSortKey === "rank"}
-                        dir={radarSortDir}
-                      />
-                    </button>
-                  </th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">
+                  {!compactSplit && (
+                    <th className="py-2 px-2 text-right whitespace-nowrap font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSortRadar("rank")}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
+                      >
+                        <span>Rank</span>
+                        <SortIcon
+                          active={radarSortKey === "rank"}
+                          dir={radarSortDir}
+                        />
+                      </button>
+                    </th>
+                  )}
+                  <th className="py-2 px-2 text-right whitespace-nowrap font-medium">
                     <button
                       type="button"
                       onClick={() => handleSortRadar("price")}
@@ -1408,7 +1917,7 @@ export function DexScreenerTable({
                       />
                     </button>
                   </th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">
+                  <th className="py-2 px-2 text-right whitespace-nowrap font-medium">
                     <button
                       type="button"
                       onClick={() => handleSortRadar("change24h")}
@@ -1421,313 +1930,349 @@ export function DexScreenerTable({
                       />
                     </button>
                   </th>
-                  <th className="hidden sm:table-cell py-2.5 px-2 text-right whitespace-nowrap">
+                  <th
+                    className={`${
+                      compactSplit
+                        ? "hidden xl:table-cell"
+                        : "hidden sm:table-cell"
+                    } py-2 px-2 text-right whitespace-nowrap font-medium`}
+                  >
                     <button
                       type="button"
                       onClick={() => handleSortRadar("volume24h")}
                       className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
                     >
-                      <span>24h Vol</span>
+                      <span>24h vol</span>
                       <SortIcon
                         active={radarSortKey === "volume24h"}
                         dir={radarSortDir}
                       />
                     </button>
                   </th>
-                  <th className="hidden md:table-cell py-2.5 px-2 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => handleSortRadar("mcap")}
-                      className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
-                    >
-                      <span>MCap</span>
-                      <SortIcon
-                        active={radarSortKey === "mcap"}
-                        dir={radarSortDir}
-                      />
-                    </button>
-                  </th>
-                  <th className="py-2.5 pl-2 pr-3 sm:pr-4 text-right whitespace-nowrap">
+                  {!compactSplit && (
+                    <th className="hidden md:table-cell py-2 px-2 text-right whitespace-nowrap font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSortRadar("mcap")}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
+                      >
+                        <span>MCap</span>
+                        <SortIcon
+                          active={radarSortKey === "mcap"}
+                          dir={radarSortDir}
+                        />
+                      </button>
+                    </th>
+                  )}
+                  <th className="py-2 pl-2 pr-3 sm:pr-4 text-right whitespace-nowrap font-medium">
                     Actions
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06] text-xs">
-                {visibleRadar.map((item) => {
-                  const isSelected =
-                    (item.mint && selectedMint === item.mint) ||
-                    selectedSymbol === item.symbol;
-                  const cachedScan = item.mint
-                    ? rugCacheMap.get(item.mint)
-                    : undefined;
-                  return (
-                    <tr
-                      key={item.id}
-                      onClick={() =>
-                        onSelectToken({
-                          mint: item.mint,
-                          coinId: item.id,
-                          symbol: item.symbol,
-                          name: item.name,
-                          priceUsd: item.priceUsd,
-                          defaultTab: item.mint ? "rug" : "swap",
-                        })
-                      }
-                      className={`cursor-pointer transition-colors ${
-                        isSelected
-                          ? "bg-slate-100 dark:bg-white/[0.08]"
-                          : "hover:bg-slate-50 dark:hover:bg-white/[0.03]"
-                      }`}
-                    >
-                      <td className="py-2.5 pl-3 sm:pl-4 pr-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-6 h-6 rounded-full bg-slate-200 dark:bg-white/[0.1] text-[10px] font-bold text-slate-700 dark:text-white flex items-center justify-center shrink-0">
-                            {item.symbol.slice(0, 2)}
-                          </div>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-bold text-slate-900 dark:text-white">
-                                {item.symbol}
-                              </span>
-                              {item.isTrending && (
-                                <Flame className="w-3 h-3 text-amber-500 dark:text-amber-400 shrink-0" />
-                              )}
-                              {cachedScan && (
-                                <span
-                                  className={`text-[10px] font-mono font-semibold tabular-nums ${scoreColor(
-                                    cachedScan.verdict.riskScore
-                                  )}`}
-                                >
-                                  · {cachedScan.verdict.riskScore}/100
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[11px] text-slate-500 dark:text-[#8E8E98] truncate">
-                              {item.name} ·{" "}
-                              {item.category === "meme" ? "Meme" : "Solana SPL"}
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-500 dark:text-[#8E8E98]">
-                        {item.marketCapRank ? `#${item.marketCapRank}` : "—"}
-                      </td>
-                      <td
-                        className={`py-2.5 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap transition-colors duration-200 ${
-                          priceFlashMap[`radar:${item.id}`] === "up"
-                            ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                            : priceFlashMap[`radar:${item.id}`] === "down"
-                              ? "bg-red-500/15 text-red-600 dark:text-red-300"
-                              : "text-slate-900 dark:text-white"
-                        }`}
-                      >
-                        {formatPriceUsd(item.priceUsd)}
-                      </td>
-                      <td
-                        className={`py-2.5 px-2 text-right font-mono tabular-nums font-medium whitespace-nowrap ${pctColor(
-                          item.change24hPct
-                        )}`}
-                      >
-                        {formatPct(item.change24hPct)}
-                      </td>
-                      <td className="hidden sm:table-cell py-2.5 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-[#D4D4D8] whitespace-nowrap">
-                        {formatCompactUsd(item.volume24hUsd)}
-                      </td>
-                      <td className="hidden md:table-cell py-2.5 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-[#A1A1AA] whitespace-nowrap">
-                        {formatCompactUsd(item.marketCapUsd)}
-                      </td>
-                      <td className="py-2.5 pl-2 pr-3 sm:pr-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenChart({
-                                mint: item.mint,
-                                coinId: item.id,
-                                symbol: item.symbol,
-                                name: item.name,
-                                priceUsd: item.priceUsd,
-                              });
-                            }}
-                            title={`Open ${item.symbol} chart`}
-                            className="min-h-[28px] px-2 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.14] border border-slate-200 dark:border-white/[0.08] text-[11px] font-medium text-slate-700 dark:text-[#D4D4D8] inline-flex items-center gap-1 whitespace-nowrap"
-                          >
-                            <CandlestickChart className="w-3 h-3" />
-                            <span className="hidden lg:inline">Chart</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSelectToken({
-                                mint: item.mint,
-                                coinId: item.id,
-                                symbol: item.symbol,
-                                name: item.name,
-                                priceUsd: item.priceUsd,
-                                defaultTab: item.mint ? "rug" : "swap",
-                              });
-                            }}
-                            className="min-h-[28px] px-2.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white dark:bg-white/[0.12] dark:hover:bg-white/[0.2] text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
-                          >
-                            <ShieldAlert className="w-3 h-3" />
-                            <span>{item.mint ? "Audit" : "Swap"}</span>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {visibleRadar.map((item) => (
+                  <RadarTableRow
+                    key={item.id}
+                    item={item}
+                    isSelected={Boolean(
+                      (item.mint && selectedMint === item.mint) ||
+                        selectedSymbol === item.symbol
+                    )}
+                    priceFlash={priceFlashMap[`radar:${item.id}`]}
+                    riskScore={
+                      item.mint
+                        ? rugCacheMap.get(item.mint)?.verdict.riskScore
+                        : undefined
+                    }
+                    compactSplit={compactSplit}
+                    onSelectToken={onSelectToken}
+                    onOpenChart={onOpenChart}
+                  />
+                ))}
               </tbody>
             </table>
           )}
         </div>
       )}
 
-      {/* BODY: FEED 3 — OPEN POSITIONS & PAPER HISTORY */}
+      {/* BODY: FEED 3 — UNIFIED POSITIONS, WALLET SUMMARY & RISK MANDATE ACCESS */}
       {activeFeed === "positions" && (
-        <div className="flex-1 min-h-0 overflow-auto p-4 space-y-5 bg-slate-50 dark:bg-black">
+        <div className="flex-1 min-h-0 overflow-auto p-4 sm:p-6 bg-slate-50 dark:bg-black">
           <div className="max-w-5xl mx-auto space-y-5">
-            <div className="rounded-xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] overflow-hidden">
-              <div className="px-4 py-2.5 border-b border-slate-200 dark:border-white/[0.08] flex items-center justify-between text-xs font-semibold text-slate-900 dark:text-white">
-                <span>Open Solana Paper Positions ({portfolio.positions.length})</span>
-                <span
-                  className={`font-mono tabular-nums ${pctColor(
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 className="text-base font-semibold tracking-tight text-slate-900 dark:text-white">
+                  Positions
+                </h1>
+                <p className="text-xs text-slate-500 dark:text-[#8E8E98] mt-0.5">
+                  Paper Solana holdings, execution history, and your risk
+                  mandate.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onRefreshPortfolio()}
+                  disabled={refreshingPortfolio}
+                  className="min-h-[32px] px-3 rounded-lg bg-white hover:bg-slate-100 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] border border-slate-200 dark:border-white/[0.1] text-xs font-medium text-slate-800 dark:text-white inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${
+                      refreshingPortfolio ? "animate-spin" : ""
+                    }`}
+                  />
+                  <span>Mark prices</span>
+                </button>
+                {walletContext.address ? (
+                  <button
+                    type="button"
+                    onClick={() => onAuditWallet(walletContext)}
+                    className="min-h-[32px] px-3 rounded-lg bg-white hover:bg-slate-100 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] border border-slate-200 dark:border-white/[0.1] text-xs font-medium text-slate-800 dark:text-white inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                  >
+                    <WalletIcon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>Audit wallet</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenAuthGate}
+                    className="min-h-[32px] px-3 rounded-lg bg-white hover:bg-slate-100 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] border border-slate-200 dark:border-white/[0.1] text-xs font-medium text-slate-800 dark:text-white inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                  >
+                    <WalletIcon className="w-3.5 h-3.5 text-slate-500 dark:text-[#8E8E98]" />
+                    <span>Link wallet</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenMandateDrawer}
+                  className="min-h-[32px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Risk mandate</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Flat hairline KPI strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 rounded-xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-white/[0.08] tabular-nums">
+              <div className="p-4">
+                <div className="text-xs text-slate-500 dark:text-[#8E8E98]">
+                  Total equity
+                </div>
+                <div className="mt-1 text-lg font-semibold font-mono text-slate-900 dark:text-white">
+                  $
+                  {portfolio.total_value.toLocaleString(undefined, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}
+                </div>
+              </div>
+              <div className="p-4">
+                <div className="text-xs text-slate-500 dark:text-[#8E8E98]">
+                  Paper cash
+                </div>
+                <div className="mt-1 text-lg font-semibold font-mono text-slate-900 dark:text-white">
+                  $
+                  {portfolio.cash.toLocaleString(undefined, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}
+                </div>
+              </div>
+              <div className="p-4">
+                <div className="text-xs text-slate-500 dark:text-[#8E8E98]">
+                  Total P&amp;L
+                </div>
+                <div
+                  className={`mt-1 text-lg font-semibold font-mono ${pctColor(
                     portfolio.pnl_pct
                   )}`}
                 >
-                  Total P&amp;L {portfolio.pnl_usd >= 0 ? "+" : ""}$
-                  {portfolio.pnl_usd.toFixed(2)} ({formatPct(portfolio.pnl_pct)})
+                  {portfolio.pnl_usd >= 0 ? "+" : ""}$
+                  {portfolio.pnl_usd.toFixed(2)}{" "}
+                  <span className="text-xs font-medium">
+                    ({formatPct(portfolio.pnl_pct)})
+                  </span>
+                </div>
+              </div>
+              <div className="p-4">
+                <div className="text-xs text-slate-500 dark:text-[#8E8E98]">
+                  Linked wallet
+                </div>
+                {walletContext.address ? (
+                  <div className="mt-1 flex items-baseline gap-2 min-w-0">
+                    <span className="text-lg font-semibold font-mono text-slate-900 dark:text-white truncate">
+                      $
+                      {(walletContext.totalUsdValue ?? 0).toLocaleString(
+                        undefined,
+                        { maximumFractionDigits: 2 }
+                      )}
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-500 dark:text-[#8E8E98] shrink-0">
+                      {walletContext.address.slice(0, 4)}..
+                      {walletContext.address.slice(-4)}
+                    </span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenAuthGate}
+                    className="mt-1 text-sm font-medium text-slate-700 hover:text-slate-900 dark:text-[#D4D4D8] dark:hover:text-white underline underline-offset-4 decoration-slate-300 dark:decoration-white/25"
+                  >
+                    Not linked
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-white/[0.08] flex items-center justify-between text-xs font-semibold text-slate-900 dark:text-white">
+                <span>
+                  Open paper positions ({portfolio.positions.length})
                 </span>
               </div>
 
               {portfolio.positions.length === 0 ? (
-                <div className="p-6 text-center space-y-2 text-xs text-slate-500 dark:text-[#8E8E98]">
-                  <p>No open paper positions yet.</p>
+                <div className="p-8 text-center space-y-2.5 text-xs text-slate-500 dark:text-[#8E8E98]">
+                  <p>
+                    No open paper positions yet. Pick a pair from the scanner to
+                    audit it and test a simulated swap.
+                  </p>
                   <button
                     type="button"
                     onClick={() => onFeedChange("launches")}
-                    className="min-h-[32px] px-3 rounded-lg bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black text-xs font-semibold"
+                    className="min-h-[32px] px-3.5 rounded-lg bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black text-xs font-semibold"
                   >
-                    Browse New Pairs
+                    Browse scanner
                   </button>
                 </div>
               ) : (
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead className="bg-slate-50 dark:bg-black border-b border-slate-200 dark:border-white/[0.06] text-[11px] font-semibold uppercase text-slate-500 dark:text-[#8E8E98]">
-                    <tr>
-                      <th className="py-2 px-4">Asset</th>
-                      <th className="py-2 px-2 text-right">Qty</th>
-                      <th className="py-2 px-2 text-right">Entry</th>
-                      <th className="py-2 px-2 text-right">Mark</th>
-                      <th className="py-2 px-2 text-right">Value</th>
-                      <th className="py-2 px-2 text-right">P&amp;L</th>
-                      <th className="py-2 px-4 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
-                    {portfolio.positions.map((pos) => (
-                      <tr
-                        key={`${pos.coin_id}_${pos.venue || "spot"}`}
-                        onClick={() =>
-                          onSelectToken({
-                            mint: pos.mint,
-                            coinId: pos.coin_id,
-                            symbol: pos.symbol,
-                            name: pos.symbol,
-                            priceUsd: pos.current_price,
-                            defaultSide: "sell",
-                            defaultTab: "swap",
-                          })
-                        }
-                        className="cursor-pointer hover:bg-slate-50 dark:hover:bg-white/[0.03]"
-                      >
-                        <td className="py-2.5 px-4 font-bold text-slate-900 dark:text-white">
-                          {pos.symbol}
-                          <span className="ml-1.5 text-[11px] font-normal text-slate-500 dark:text-[#8E8E98]">
-                            {pos.venue === "jupiter_sim" ? "Jupiter" : "Spot"}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-[#D4D4D8]">
-                          {pos.qty.toLocaleString(undefined, {
-                            maximumFractionDigits: 4,
-                          })}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-500 dark:text-[#8E8E98]">
-                          {formatPriceUsd(pos.avg_entry_price)}
-                        </td>
-                        <td
-                          className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap transition-colors duration-200 ${
-                            priceFlashMap[`pos:${pos.coin_id}`] === "up"
-                              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                              : priceFlashMap[`pos:${pos.coin_id}`] === "down"
-                                ? "bg-red-500/15 text-red-600 dark:text-red-300"
-                                : "text-slate-900 dark:text-white"
-                          }`}
-                        >
-                          {formatPriceUsd(pos.current_price)}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono tabular-nums font-medium text-slate-900 dark:text-white">
-                          ${pos.amount_usd.toFixed(2)}
-                        </td>
-                        <td
-                          className={`py-2.5 px-2 text-right font-mono tabular-nums font-semibold ${pctColor(
-                            pos.unrealized_pnl_pct
-                          )}`}
-                        >
-                          {formatPct(pos.unrealized_pnl_pct)}
-                        </td>
-                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenChart({
-                                  mint: pos.mint,
-                                  coinId: pos.coin_id,
-                                  symbol: pos.symbol,
-                                  name: pos.symbol,
-                                  priceUsd: pos.current_price,
-                                });
-                              }}
-                              className="min-h-[28px] px-2 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-[11px] font-medium text-slate-800 dark:text-white inline-flex items-center gap-1"
-                            >
-                              <CandlestickChart className="w-3 h-3" />
-                              <span>Chart</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onSelectToken({
-                                  mint: pos.mint,
-                                  coinId: pos.coin_id,
-                                  symbol: pos.symbol,
-                                  name: pos.symbol,
-                                  priceUsd: pos.current_price,
-                                  defaultSide: "sell",
-                                  defaultTab: "swap",
-                                });
-                              }}
-                              className="min-h-[28px] px-2.5 rounded-md bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black text-[11px] font-semibold"
-                            >
-                              Sell / Audit
-                            </button>
-                          </div>
-                        </td>
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-[#0A0A0D] border-b border-slate-200 dark:border-white/[0.06] text-[11px] font-medium text-slate-500 dark:text-[#8E8E98]">
+                      <tr>
+                        <th className="py-2 px-4 font-medium">Asset</th>
+                        <th className="py-2 px-2 text-right font-medium">Qty</th>
+                        <th className="py-2 px-2 text-right font-medium">
+                          Entry
+                        </th>
+                        <th className="py-2 px-2 text-right font-medium">
+                          Mark
+                        </th>
+                        <th className="py-2 px-2 text-right font-medium">
+                          Value
+                        </th>
+                        <th className="py-2 px-2 text-right font-medium">
+                          P&amp;L
+                        </th>
+                        <th className="py-2 px-4 text-right font-medium">
+                          Actions
+                        </th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
+                      {portfolio.positions.map((pos) => (
+                        <tr
+                          key={`${pos.coin_id}_${pos.venue || "spot"}`}
+                          onClick={() =>
+                            onSelectToken({
+                              mint: pos.mint,
+                              coinId: pos.coin_id,
+                              symbol: pos.symbol,
+                              name: pos.symbol,
+                              priceUsd: pos.current_price,
+                              defaultSide: "sell",
+                              defaultTab: "swap",
+                            })
+                          }
+                          className="cursor-pointer hover:bg-slate-50 dark:hover:bg-white/[0.03]"
+                        >
+                          <td className="py-2.5 px-4 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                            {pos.symbol}
+                            <span className="ml-1.5 text-[11px] font-normal text-slate-500 dark:text-[#8E8E98]">
+                              {pos.venue === "jupiter_sim" ? "Jupiter" : "Spot"}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-[#D4D4D8]">
+                            {pos.qty.toLocaleString(undefined, {
+                              maximumFractionDigits: 4,
+                            })}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-500 dark:text-[#8E8E98]">
+                            {formatPriceUsd(pos.avg_entry_price)}
+                          </td>
+                          <td
+                            className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap transition-colors duration-200 ${
+                              priceFlashMap[`pos:${pos.coin_id}`] === "up"
+                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                : priceFlashMap[`pos:${pos.coin_id}`] === "down"
+                                  ? "bg-red-500/15 text-red-700 dark:text-red-300"
+                                  : "text-slate-900 dark:text-white"
+                            }`}
+                          >
+                            {formatPriceUsd(pos.current_price)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono tabular-nums font-medium text-slate-900 dark:text-white">
+                            ${pos.amount_usd.toFixed(2)}
+                          </td>
+                          <td
+                            className={`py-2.5 px-2 text-right font-mono tabular-nums font-semibold ${pctColor(
+                              pos.unrealized_pnl_pct
+                            )}`}
+                          >
+                            {formatPct(pos.unrealized_pnl_pct)}
+                          </td>
+                          <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenChart({
+                                    mint: pos.mint,
+                                    coinId: pos.coin_id,
+                                    symbol: pos.symbol,
+                                    name: pos.symbol,
+                                    priceUsd: pos.current_price,
+                                  });
+                                }}
+                                className="min-h-[28px] px-2 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-[11px] font-medium text-slate-800 dark:text-white inline-flex items-center gap-1"
+                              >
+                                <CandlestickChart className="w-3 h-3" />
+                                <span>Chart</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectToken({
+                                    mint: pos.mint,
+                                    coinId: pos.coin_id,
+                                    symbol: pos.symbol,
+                                    name: pos.symbol,
+                                    priceUsd: pos.current_price,
+                                    defaultSide: "sell",
+                                    defaultTab: "swap",
+                                  });
+                                }}
+                                className="min-h-[28px] px-2.5 rounded-md bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black text-[11px] font-semibold"
+                              >
+                                Sell / Audit
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
 
             {portfolio.trades.length > 0 && (
               <div className="rounded-xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.08] overflow-hidden">
-                <div className="px-4 py-2.5 border-b border-slate-200 dark:border-white/[0.08] text-xs font-semibold text-slate-900 dark:text-white">
-                  Recent Paper Executions ({portfolio.trades.length})
+                <div className="px-4 py-3 border-b border-slate-200 dark:border-white/[0.08] text-xs font-semibold text-slate-900 dark:text-white">
+                  Recent paper executions ({portfolio.trades.length})
                 </div>
                 <div className="divide-y divide-slate-100 dark:divide-white/[0.06] text-xs">
                   {portfolio.trades.slice(0, 15).map((t) => (
@@ -1737,7 +2282,7 @@ export function DexScreenerTable({
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <span
-                          className={`font-semibold uppercase text-[11px] ${
+                          className={`font-semibold text-[11px] capitalize ${
                             t.side === "buy"
                               ? "text-emerald-600 dark:text-emerald-400"
                               : "text-red-600 dark:text-red-400"
@@ -1745,10 +2290,10 @@ export function DexScreenerTable({
                         >
                           {t.side}
                         </span>
-                        <span className="font-bold text-slate-900 dark:text-white">
+                        <span className="font-semibold text-slate-900 dark:text-white">
                           {t.symbol}
                         </span>
-                        <span className="text-[11px] text-slate-500 dark:text-[#8E8E98]">
+                        <span className="text-[11px] text-slate-500 dark:text-[#8E8E98] truncate">
                           @ {formatPriceUsd(t.exec_price)} ·{" "}
                           {new Date(t.timestamp).toLocaleString()}
                         </span>
@@ -1771,7 +2316,9 @@ export function DexScreenerTable({
           <div className="h-full max-w-4xl mx-auto border-x border-slate-200/80 dark:border-white/[0.06]">
             <StudioPanel
               activeTab={studioTab === "trade_desk" ? "briefs" : studioTab}
-              onTabChange={(t) => setStudioTab(t === "trade_desk" ? "briefs" : t)}
+              onTabChange={(t) =>
+                setStudioTab(t === "trade_desk" ? "briefs" : t)
+              }
               morningBrief={studioProps.morningBrief}
               afterReport={studioProps.afterReport}
               pastPostsRaw={studioProps.pastPostsRaw}
@@ -1787,4 +2334,4 @@ export function DexScreenerTable({
       )}
     </section>
   );
-}
+});

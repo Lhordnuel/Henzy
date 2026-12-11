@@ -1,6 +1,5 @@
-import { ArrowLeft, ArrowUp, Loader2, Lock, RotateCcw, Wallet } from "lucide-react";
-import { motion } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowUp, Loader2, Lock, RotateCcw } from "lucide-react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { type GeminiContent, sendOnboardingTurn } from "../services/henzyChat";
 import {
   loadChatMessages,
@@ -24,8 +23,8 @@ const ONBOARDING_FOCUS_CHOICES: Array<{
   id: TradingMarketFocus;
   label: string;
 }> = [
-  { id: "meme", label: "Solana Memes & Launches" },
-  { id: "spot", label: "Solana Core Spot" },
+  { id: "meme", label: "Memes & Launches" },
+  { id: "spot", label: "Core Spot" },
   { id: "all", label: "Full Solana DEX" },
 ];
 
@@ -36,7 +35,7 @@ const ONBOARDING_FORMAT_CHOICES: Array<{
   { id: "tweet", label: "X Posts" },
   { id: "thread", label: "Threads" },
   { id: "short_script", label: "Short Scripts" },
-  { id: "youtube_script", label: "YouTube Scripts" },
+  { id: "youtube_script", label: "YouTube" },
   { id: "newsletter", label: "Newsletter" },
   { id: "alpha_call", label: "Alpha Calls" },
 ];
@@ -44,18 +43,102 @@ const ONBOARDING_FORMAT_CHOICES: Array<{
 interface OnboardingChatProps {
   onBack: () => void;
   onOpenAuthGate: () => void;
+  initialPrompt?: string | null;
+  onConsumeInitialPrompt?: () => void;
 }
 
 const INITIAL_HENZY_GREETING: ChatMessage = {
   id: "onboard_welcome",
   role: "henzy",
-  text: "I'm Henzy, your Solana DEX anti-rug and risk-sizing coach. Before we link your Solana wallet and open the desk, tell me three things:\n\n1. Do you focus on Solana Memes & New Launches, Solana Core Spot, or the Full Solana DEX?\n2. What content do you create (X posts, threads, short scripts, YouTube scripts, newsletter) and what angles do you cover?\n3. What risk rules matter most to you?\n\nYou can click your focus above or just reply naturally.",
+  text: "I'm Henzy, your Solana DEX anti-rug and risk-sizing coach. Before you sign in and open the desk, tell me a bit about how you trade:\n\n1. Do you focus on Memes & New Launches, Core Spot, or the Full Solana DEX?\n2. What risk rules matter most to you (max size per token, cash reserve, daily limit)?\n3. Do you create market content like X posts, threads, or short scripts?\n\nReply naturally below or tap your focus above—when you're ready, hit Sign in & Enter.",
   timestamp: new Date().toISOString(),
 };
+
+function dedupeErrorText(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.length >= 20) {
+    const half = Math.floor(trimmed.length / 2);
+    const first = trimmed.slice(0, half).trim();
+    const second = trimmed.slice(half).trim();
+    if (first === second) return first;
+  }
+  const parts = trimmed
+    .split(/(?<=[.!?])\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length > 1) {
+    return Array.from(new Set(parts)).join(" ");
+  }
+  return trimmed;
+}
+
+function extractGoalsFromUserMessages(allMsgs: ChatMessage[]) {
+  const userTexts = allMsgs
+    .filter((m) => m.role === "user")
+    .map((m) => m.text.trim());
+  if (userTexts.length === 0) return { tradingGoal: "", contentGoal: "" };
+
+  const joined = userTexts.join(" | ");
+  const contentMatch = userTexts.find((t) =>
+    /(content|post|tweet|thread|voice|audience|script|newsletter|x|twitter)/i.test(
+      t
+    )
+  );
+  return {
+    tradingGoal: userTexts[0].slice(0, 900),
+    contentGoal: (contentMatch || joined).slice(0, 900),
+  };
+}
+
+const OnboardingMessageBubble = memo(function OnboardingMessageBubble({
+  msg,
+  retryPrompt,
+  isSending,
+  onRetry,
+}: {
+  msg: ChatMessage;
+  retryPrompt: string | null;
+  isSending: boolean;
+  onRetry: (prompt: string, errorId: string) => void;
+}) {
+  const isUser = msg.role === "user";
+  const displayText =
+    !isUser && msg.isError ? dedupeErrorText(msg.text) : msg.text;
+
+  return (
+    <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
+      <div
+        className={`max-w-[86%] px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+          isUser
+            ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black rounded-xl rounded-br-sm"
+            : msg.isError
+              ? "bg-red-50 border border-red-200 text-red-800 dark:bg-red-500/10 dark:border-red-500/30 dark:text-red-200 rounded-xl rounded-bl-sm"
+              : "bg-white border border-slate-200 text-slate-900 dark:bg-[#0A0A0D] dark:border-white/[0.08] dark:text-[#F4F4F5] rounded-xl rounded-bl-sm"
+        }`}
+      >
+        <div>{displayText}</div>
+        {!isUser && msg.isError && retryPrompt && (
+          <button
+            type="button"
+            disabled={isSending}
+            onClick={() => onRetry(retryPrompt, msg.id)}
+            className="mt-2.5 min-h-[30px] px-3 rounded-lg bg-white hover:bg-red-100/70 dark:bg-black border border-red-300 dark:border-red-500/35 text-xs font-semibold text-red-800 dark:text-red-200 inline-flex items-center gap-1.5 disabled:opacity-40"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Retry</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
 
 export function OnboardingChat({
   onBack,
   onOpenAuthGate,
+  initialPrompt,
+  onConsumeInitialPrompt,
 }: OnboardingChatProps) {
   const [onboarding, setOnboarding] = useState<OnboardingProfile>(() =>
     loadOnboarding()
@@ -76,160 +159,163 @@ export function OnboardingChat({
   const [input, setInput] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [streamingText, setStreamingText] = useState("");
-  const endRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
+  const consumedPromptRef = useRef<string | null>(null);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    isNearBottomRef.current =
+      el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+  }, []);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, streamingText]);
+    const el = scrollContainerRef.current;
+    if (!el || !isNearBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages.length, streamingText]);
 
   const messagesUsed = onboarding.messagesUsed;
   const remaining = Math.max(0, MAX_ONBOARDING_MESSAGES - messagesUsed);
   const isRateLimited = messagesUsed >= MAX_ONBOARDING_MESSAGES;
 
-  const extractGoalsFromUserMessages = (allMsgs: ChatMessage[]) => {
-    const userTexts = allMsgs
-      .filter((m) => m.role === "user")
-      .map((m) => m.text.trim());
-    if (userTexts.length === 0) return { tradingGoal: "", contentGoal: "" };
+  const stateRef = useRef({
+    messages,
+    geminiHistory,
+    onboarding,
+    isSending,
+  });
+  stateRef.current = { messages, geminiHistory, onboarding, isSending };
 
-    const joined = userTexts.join(" | ");
-    const contentMatch = userTexts.find((t) =>
-      /(content|post|tweet|thread|voice|audience|x|twitter)/i.test(t)
-    );
-    return {
-      tradingGoal: userTexts[0].slice(0, 900),
-      contentGoal: (contentMatch || joined).slice(0, 900),
-    };
-  };
-
-  const dedupeErrorText = (raw: string): string => {
-    const trimmed = raw.trim();
-    if (!trimmed) return "";
-    if (trimmed.length >= 20) {
-      const half = Math.floor(trimmed.length / 2);
-      const first = trimmed.slice(0, half).trim();
-      const second = trimmed.slice(half).trim();
-      if (first === second) return first;
-    }
-    const parts = trimmed
-      .split(/(?<=[.!?])\s*/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (parts.length > 1) {
-      const seen = new Set<string>();
-      const unique: string[] = [];
-      for (const p of parts) {
-        if (!seen.has(p)) {
-          seen.add(p);
-          unique.push(p);
-        }
+  const sendPrompt = useCallback(
+    async (rawText: string, retryErrorId?: string) => {
+      const trimmed = rawText.trim();
+      const snap = stateRef.current;
+      if (!trimmed || snap.isSending) return;
+      if (!retryErrorId && snap.onboarding.messagesUsed >= MAX_ONBOARDING_MESSAGES) {
+        return;
       }
-      return unique.join(" ");
-    }
-    return trimmed;
-  };
 
-  const sendPrompt = async (
-    trimmed: string,
-    retryErrorId?: string
-  ) => {
-    if (!trimmed || isSending) return;
-    if (!retryErrorId && isRateLimited) return;
+      isNearBottomRef.current = true;
+      let baseMessages = snap.messages;
+      let nextCount = snap.onboarding.messagesUsed;
 
-    let baseMessages = messages;
-    let nextCount = messagesUsed;
-
-    if (retryErrorId) {
-      baseMessages = messages.filter((m) => m.id !== retryErrorId);
-    } else {
-      nextCount = messagesUsed + 1;
-      const userMsg: ChatMessage = {
-        id: `onb_u_${Date.now()}`,
-        role: "user",
-        text: trimmed,
-        timestamp: new Date().toISOString(),
-      };
-      baseMessages = [...messages, userMsg];
-      setInput("");
-    }
-
-    setMessages(baseMessages);
-    saveChatMessages(baseMessages);
-    setIsSending(true);
-    setStreamingText("");
-
-    const extracted = extractGoalsFromUserMessages(baseMessages);
-    const updatedOnboarding: OnboardingProfile = {
-      ...onboarding,
-      messagesUsed: nextCount,
-      tradingGoal: onboarding.tradingGoal || extracted.tradingGoal,
-      contentGoal: extracted.contentGoal || onboarding.contentGoal,
-    };
-    setOnboarding(updatedOnboarding);
-    saveOnboarding(updatedOnboarding);
-
-    try {
-      const result = await sendOnboardingTurn(
-        geminiHistory,
-        trimmed,
-        nextCount,
-        (delta) => setStreamingText((prev) => prev + delta)
-      );
-
-      const henzyMsg: ChatMessage = {
-        id: `onb_h_${Date.now()}`,
-        role: "henzy",
-        text:
-          result.finalText ||
-          "Got it. Connect your Solana wallet and sign up when you're ready to open the full desk.",
-        timestamp: new Date().toISOString(),
-      };
-      const finalMsgs = [...baseMessages, henzyMsg];
-      setMessages(finalMsgs);
-      saveChatMessages(finalMsgs);
-      setGeminiHistory(result.updatedHistory);
-      void learnFromConversation(finalMsgs);
-    } catch (err) {
-      // Do not consume discovery quota when the upstream call fails
-      if (!retryErrorId) {
-        const rolledBack = { ...updatedOnboarding, messagesUsed };
-        setOnboarding(rolledBack);
-        saveOnboarding(rolledBack);
+      if (retryErrorId) {
+        baseMessages = snap.messages.filter((m) => m.id !== retryErrorId);
+      } else {
+        nextCount = snap.onboarding.messagesUsed + 1;
+        const userMsg: ChatMessage = {
+          id: `onb_u_${Date.now()}`,
+          role: "user",
+          text: trimmed,
+          timestamp: new Date().toISOString(),
+        };
+        baseMessages = [...snap.messages, userMsg];
+        setInput("");
       }
-      const errText = dedupeErrorText(
-        err instanceof Error ? err.message : "Failed to reach Henzy."
-      );
-      const errMsg: ChatMessage = {
-        id: `onb_e_${Date.now()}`,
-        role: "henzy",
-        text: errText,
-        timestamp: new Date().toISOString(),
-        isError: true,
-      };
-      const finalMsgs = [...baseMessages, errMsg];
-      setMessages(finalMsgs);
-      saveChatMessages(finalMsgs);
-    } finally {
-      setIsSending(false);
+
+      setMessages(baseMessages);
+      saveChatMessages(baseMessages);
+      setIsSending(true);
       setStreamingText("");
-    }
+
+      const extracted = extractGoalsFromUserMessages(baseMessages);
+      const updatedOnboarding: OnboardingProfile = {
+        ...snap.onboarding,
+        messagesUsed: nextCount,
+        tradingGoal: snap.onboarding.tradingGoal || extracted.tradingGoal,
+        contentGoal: extracted.contentGoal || snap.onboarding.contentGoal,
+      };
+      setOnboarding(updatedOnboarding);
+      saveOnboarding(updatedOnboarding);
+
+      try {
+        const result = await sendOnboardingTurn(
+          snap.geminiHistory,
+          trimmed,
+          nextCount,
+          (delta) => setStreamingText((prev) => prev + delta)
+        );
+
+        const henzyMsg: ChatMessage = {
+          id: `onb_h_${Date.now()}`,
+          role: "henzy",
+          text:
+            result.finalText ||
+            "Got it. Sign in and optionally link your read-only Solana wallet whenever you're ready to open the desk.",
+          timestamp: new Date().toISOString(),
+        };
+        const finalMsgs = [...baseMessages, henzyMsg];
+        setMessages(finalMsgs);
+        saveChatMessages(finalMsgs);
+        setGeminiHistory(result.updatedHistory);
+        void learnFromConversation(finalMsgs);
+      } catch (err) {
+        if (!retryErrorId) {
+          const rolledBack = {
+            ...updatedOnboarding,
+            messagesUsed: snap.onboarding.messagesUsed,
+          };
+          setOnboarding(rolledBack);
+          saveOnboarding(rolledBack);
+        }
+        const errMsg: ChatMessage = {
+          id: `onb_e_${Date.now()}`,
+          role: "henzy",
+          text: dedupeErrorText(
+            err instanceof Error ? err.message : "Failed to reach Henzy."
+          ),
+          timestamp: new Date().toISOString(),
+          isError: true,
+        };
+        const finalMsgs = [...baseMessages, errMsg];
+        setMessages(finalMsgs);
+        saveChatMessages(finalMsgs);
+      } finally {
+        setIsSending(false);
+        setStreamingText("");
+      }
+    },
+    []
+  );
+
+  // Auto-send a starter prompt clicked on the Landing page exactly once
+  useEffect(() => {
+    const prompt = initialPrompt?.trim();
+    if (!prompt || consumedPromptRef.current === prompt) return;
+    consumedPromptRef.current = prompt;
+    onConsumeInitialPrompt?.();
+    void sendPrompt(prompt);
+  }, [initialPrompt, onConsumeInitialPrompt, sendPrompt]);
+
+  const handleRetry = useCallback(
+    (prompt: string, errorId: string) => {
+      void sendPrompt(prompt, errorId);
+    },
+    [sendPrompt]
+  );
+
+  const handleSubmit = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    void sendPrompt(input);
   };
 
-  const handleSubmit = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    await sendPrompt(input.trim());
-  };
+  const progressPct = Math.min(
+    100,
+    Math.round((messagesUsed / MAX_ONBOARDING_MESSAGES) * 100)
+  );
 
   return (
     <div className="h-dvh flex flex-col bg-slate-50 dark:bg-black text-slate-900 dark:text-[#F4F4F5] overflow-hidden">
-      {/* Compact Header */}
-      <header className="h-14 shrink-0 px-4 sm:px-6 border-b border-slate-200 dark:border-white/[0.08] bg-white/95 dark:bg-black/95 backdrop-blur-xl flex items-center justify-between gap-3">
+      {/* Solid Compact Header */}
+      <header className="h-14 shrink-0 px-4 sm:px-6 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-black flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onBack}
             aria-label="Back to home"
-            className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 hover:text-slate-900 dark:bg-[#0B0B0E] dark:border-white/[0.08] dark:text-[#A1A1AA] dark:hover:text-white transition-colors"
+            className="min-h-[36px] min-w-[36px] rounded-lg border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-[#0A0A0D] flex items-center justify-center text-slate-600 hover:text-slate-900 dark:text-[#A1A1AA] dark:hover:text-white transition-colors shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
@@ -241,10 +327,10 @@ export function OnboardingChat({
           />
           <div className="min-w-0">
             <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-              Henzy · Onboarding
+              Henzy
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-[#8E8E98] tabular-nums">
-              {messagesUsed} / {MAX_ONBOARDING_MESSAGES} discovery messages
+            <div className="text-xs text-slate-500 dark:text-[#8E8E98] tabular-nums truncate">
+              Onboarding · {messagesUsed} / {MAX_ONBOARDING_MESSAGES} messages
             </div>
           </div>
         </div>
@@ -252,30 +338,24 @@ export function OnboardingChat({
         <button
           type="button"
           onClick={onOpenAuthGate}
-          className="min-h-[38px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap shrink-0"
+          className="min-h-[38px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
         >
-          <Wallet className="w-3.5 h-3.5" />
-          <span>Connect Wallet</span>
+          Sign in &amp; Enter
         </button>
       </header>
 
-      {/* Progress Bar */}
-      <div className="h-[2px] w-full bg-slate-200 dark:bg-white/[0.06] shrink-0">
+      {/* Hairline Discovery Progress */}
+      <div className="h-[2px] w-full bg-slate-200 dark:bg-white/[0.06] shrink-0 overflow-hidden">
         <div
-          className="h-full bg-slate-900 dark:bg-[#F4F4F5] transition-all duration-300"
-          style={{
-            width: `${Math.min(100, (messagesUsed / MAX_ONBOARDING_MESSAGES) * 100)}%`,
-          }}
+          className="h-full bg-slate-900 dark:bg-[#F4F4F5] origin-left transition-transform duration-200"
+          style={{ transform: `scaleX(${progressPct / 100})` }}
         />
       </div>
 
-      {/* Quick Market Focus & Content Format Selector Strip */}
-      <div className="border-b border-slate-200 dark:border-white/[0.07] bg-white dark:bg-[#070709] px-4 py-2.5 shrink-0">
-        <div className="max-w-2xl mx-auto flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            <span className="text-[11px] text-slate-500 dark:text-[#71717A] mr-1 shrink-0">
-              I trade:
-            </span>
+      {/* Market Focus & Content Format Selector Strip */}
+      <div className="border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0A0A0D] px-4 sm:px-6 py-2.5 shrink-0">
+        <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08] overflow-x-auto no-scrollbar">
             {ONBOARDING_FOCUS_CHOICES.map((opt) => {
               const active = onboarding.tradingFocus === opt.id;
               return (
@@ -288,10 +368,10 @@ export function OnboardingChat({
                     saveOnboarding(next);
                     applyPresetWhitelistIfUntouched(opt.id);
                   }}
-                  className={`min-h-[28px] px-2.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  className={`min-h-[28px] px-2.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                     active
-                      ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black font-semibold"
-                      : "bg-slate-100 border border-slate-200 text-slate-600 hover:text-slate-900 dark:bg-[#0E0E12] dark:border-white/[0.08] dark:text-[#A1A1AA] dark:hover:text-white"
+                      ? "bg-white text-slate-900 dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                      : "text-slate-600 hover:text-slate-900 dark:text-[#8E8E98] dark:hover:text-white"
                   }`}
                 >
                   {opt.label}
@@ -299,7 +379,8 @@ export function OnboardingChat({
               );
             })}
           </div>
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             {ONBOARDING_FORMAT_CHOICES.map((fmt) => {
               const selected = onboarding.contentFormats.includes(fmt.id);
               return (
@@ -314,10 +395,10 @@ export function OnboardingChat({
                     setOnboarding(next);
                     saveOnboarding(next);
                   }}
-                  className={`min-h-[26px] px-2 rounded-md text-[10px] font-medium whitespace-nowrap border transition-colors ${
+                  className={`min-h-[28px] px-2.5 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 border transition-colors ${
                     selected
-                      ? "bg-slate-900/10 text-slate-900 border-slate-400 dark:bg-white/[0.15] dark:text-white dark:border-white/30"
-                      : "bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-900 dark:bg-black dark:border-white/[0.06] dark:text-[#71717A] dark:hover:text-white"
+                      ? "bg-slate-900/10 text-slate-900 border-slate-400 dark:bg-white/[0.14] dark:text-white dark:border-white/30"
+                      : "bg-transparent border-slate-200 text-slate-500 hover:text-slate-900 dark:border-white/[0.08] dark:text-[#8E8E98] dark:hover:text-white"
                   }`}
                 >
                   {fmt.label}
@@ -328,112 +409,87 @@ export function OnboardingChat({
         </div>
       </div>
 
-      {/* Chat Thread */}
-      <div className="flex-1 overflow-y-auto px-4 py-5 space-y-3.5 max-w-2xl w-full mx-auto">
-        {messages.map((msg, idx) => {
-          const isUser = msg.role === "user";
-          const displayText =
-            !isUser && msg.isError ? dedupeErrorText(msg.text) : msg.text;
-          let retryPrompt: string | null = null;
-          if (!isUser && msg.isError) {
-            for (let j = idx - 1; j >= 0; j--) {
-              if (messages[j].role === "user") {
-                retryPrompt = messages[j].text;
-                break;
+      {/* Scrollable Thread */}
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className="flex-1 overflow-y-auto px-4 sm:px-6 py-6"
+      >
+        <div className="max-w-3xl mx-auto space-y-3.5">
+          {messages.map((msg, idx) => {
+            let retryPrompt: string | null = null;
+            if (msg.role !== "user" && msg.isError) {
+              for (let j = idx - 1; j >= 0; j--) {
+                if (messages[j].role === "user") {
+                  retryPrompt = messages[j].text;
+                  break;
+                }
               }
             }
-          }
-          return (
-            <motion.div
-              key={msg.id}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-              className={`flex ${isUser ? "justify-end" : "justify-start"}`}
-            >
-              <div
-                className={`max-w-[86%] px-4 py-3 text-[14px] leading-relaxed whitespace-pre-wrap ${
-                  isUser
-                    ? "bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black rounded-2xl rounded-br-sm"
-                    : msg.isError
-                      ? "bg-red-50 border border-red-200 text-red-800 dark:bg-red-500/10 dark:border-red-500/30 dark:text-red-200 rounded-2xl rounded-bl-sm"
-                      : "bg-white border border-slate-200 text-slate-900 dark:bg-[#0D0D11] dark:border-white/[0.09] dark:text-[#F4F4F5] rounded-2xl rounded-bl-sm shadow-xs dark:shadow-none"
-                }`}
-              >
-                <div>{displayText}</div>
-                {!isUser && msg.isError && retryPrompt && (
-                  <button
-                    type="button"
-                    disabled={isSending}
-                    onClick={() => void sendPrompt(retryPrompt!, msg.id)}
-                    className="mt-2 min-h-[28px] px-2.5 rounded-lg bg-white hover:bg-red-100/70 dark:bg-black/60 dark:hover:bg-black border border-red-300 dark:border-red-500/35 text-xs font-semibold text-red-800 dark:text-red-200 inline-flex items-center gap-1.5 disabled:opacity-40"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>Retry</span>
-                  </button>
+            return (
+              <OnboardingMessageBubble
+                key={msg.id}
+                msg={msg}
+                retryPrompt={retryPrompt}
+                isSending={isSending}
+                onRetry={handleRetry}
+              />
+            );
+          })}
+
+          {isSending && (
+            <div className="flex items-end gap-2.5 justify-start">
+              <HenzyAvatar
+                mood={streamingText ? "speaking" : "thinking"}
+                size="xs"
+                className="mb-1 shrink-0"
+              />
+              <div className="max-w-[82%] px-4 py-3 bg-white border border-slate-200 text-slate-900 dark:bg-[#0A0A0D] dark:border-white/[0.08] dark:text-[#F4F4F5] rounded-xl rounded-bl-sm text-sm leading-relaxed whitespace-pre-wrap">
+                {streamingText ? (
+                  streamingText
+                ) : (
+                  <span className="inline-flex items-center gap-2 text-xs text-slate-500 dark:text-[#8E8E98]">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Thinking...</span>
+                  </span>
                 )}
               </div>
-            </motion.div>
-          );
-        })}
-
-        {isSending && (
-          <div className="flex items-end gap-2 justify-start">
-            <HenzyAvatar
-              mood={streamingText ? "speaking" : "thinking"}
-              size="xs"
-              className="mb-1 shrink-0"
-            />
-            <div className="max-w-[82%] px-4 py-3 bg-white border border-slate-200 text-slate-900 dark:bg-[#0D0D11] dark:border-white/[0.09] dark:text-[#F4F4F5] rounded-2xl rounded-bl-sm text-[14px] leading-relaxed whitespace-pre-wrap shadow-xs dark:shadow-none">
-              {streamingText ? (
-                streamingText
-              ) : (
-                <span className="inline-flex items-center gap-2 text-xs text-slate-500 dark:text-[#8E8E98]">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Thinking...</span>
-                </span>
-              )}
             </div>
-          </div>
-        )}
-
-        <div ref={endRef} />
+          )}
+        </div>
       </div>
 
-      {/* Rate-Limited Composer or Wallet Auth Prompt */}
-      <div className="border-t border-slate-200 dark:border-white/[0.08] bg-white/95 dark:bg-black/95 backdrop-blur-xl px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-        <div className="max-w-2xl mx-auto">
+      {/* Solid Composer Bar */}
+      <div className="border-t border-slate-200 dark:border-white/[0.08] bg-white dark:bg-black px-4 sm:px-6 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shrink-0">
+        <div className="max-w-3xl mx-auto">
           {isRateLimited ? (
-            <div className="rounded-2xl bg-slate-50 dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.14] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="rounded-xl bg-slate-50 dark:bg-[#0A0A0D] border border-slate-200 dark:border-white/[0.12] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-2.5">
                 <Lock className="w-4 h-4 text-slate-900 dark:text-[#F4F4F5] shrink-0 mt-0.5" />
                 <div>
                   <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                    20-message discovery limit reached
+                    Discovery conversation complete
                   </div>
                   <p className="text-xs text-slate-600 dark:text-[#A1A1AA] mt-0.5">
-                    Link your Solana wallet (Phantom/Solflare or public address) to unlock live SPL holdings audits, CoinGecko safety checks, Jupiter quotes, and paper trading.
+                    Sign in to save your setup, audit your read-only Solana wallet, and open the live DEX scanner.
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={onOpenAuthGate}
-                className="min-h-[44px] px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+                className="min-h-[42px] px-5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold whitespace-nowrap shrink-0"
               >
-                <Wallet className="w-4 h-4" />
-                <span>Link Solana Wallet &amp; Enter</span>
+                Sign in &amp; Enter
               </button>
             </div>
           ) : (
             <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-[#71717A] px-1">
-                <span>
-                  Tell Henzy your trading focus &amp; content goals
-                </span>
-                <span className="tabular-nums">{remaining} left</span>
+              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-[#71717A] px-0.5">
+                <span>Tell Henzy your trading focus, risk rules, or content goals</span>
+                <span className="font-mono tabular-nums">{remaining} left</span>
               </div>
-              <form onSubmit={handleSubmit} className="flex items-end gap-2">
+              <form onSubmit={handleSubmit} className="flex items-end gap-2.5">
                 <textarea
                   rows={1}
                   value={input}
@@ -445,14 +501,14 @@ export function OnboardingChat({
                     }
                   }}
                   disabled={isSending}
-                  placeholder="Share your trading style and content goals..."
-                  className="flex-1 resize-none rounded-2xl bg-slate-50 border border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-slate-500 dark:bg-[#0C0C10] dark:border-white/[0.12] px-4 py-3 text-sm dark:text-white dark:placeholder:text-[#71717A] focus:outline-none dark:focus:border-white/35 max-h-32 min-h-[46px] transition-colors"
+                  placeholder="Share your trading style and risk rules..."
+                  className="flex-1 resize-none rounded-xl bg-slate-50 border border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-slate-500 dark:bg-[#0A0A0D] dark:border-white/[0.12] px-4 py-3 text-sm dark:text-white dark:placeholder:text-[#71717A] focus:outline-none dark:focus:border-white/35 max-h-32 min-h-[46px] transition-colors"
                 />
                 <button
                   type="submit"
                   disabled={isSending || !input.trim()}
-                  aria-label="Send onboarding message"
-                  className="h-[46px] w-[46px] sm:w-auto sm:px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black font-semibold text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all disabled:opacity-30 shrink-0"
+                  aria-label="Send message"
+                  className="h-[46px] w-[46px] sm:w-auto sm:px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-30 shrink-0 whitespace-nowrap"
                 >
                   <ArrowUp className="w-4 h-4 stroke-[2.25]" />
                   <span className="hidden sm:inline">Send</span>

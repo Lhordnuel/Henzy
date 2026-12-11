@@ -1,5 +1,4 @@
-import { motion } from "motion/react";
-import { useId } from "react";
+import { memo, useId } from "react";
 
 export type HenzyMood =
   | "idle"
@@ -15,13 +14,21 @@ interface HenzyAvatarProps {
 }
 
 const SIZE_PX: Record<NonNullable<HenzyAvatarProps["size"]>, number> = {
-  xs: 26,
-  sm: 34,
-  md: 50,
-  lg: 88,
+  xs: 24,
+  sm: 32,
+  md: 44,
+  lg: 64,
 };
 
-export function HenzyAvatar({
+const WAVE_BARS: Array<{ x: number; delayClass: string }> = [
+  { x: 38, delayClass: "[animation-delay:0ms]" },
+  { x: 43, delayClass: "[animation-delay:80ms]" },
+  { x: 48, delayClass: "[animation-delay:160ms]" },
+  { x: 53, delayClass: "[animation-delay:240ms]" },
+  { x: 58, delayClass: "[animation-delay:320ms]" },
+];
+
+export const HenzyAvatar = memo(function HenzyAvatar({
   mood = "idle",
   size = "md",
   className = "",
@@ -41,25 +48,15 @@ export function HenzyAvatar({
       ? "rgba(251, 191, 36, 0.55)"
       : mood === "success"
         ? "rgba(52, 211, 153, 0.55)"
-        : "rgba(244, 244, 245, 0.28)";
+        : "rgba(244, 244, 245, 0.24)";
 
   const isThinking = mood === "thinking";
   const isSpeaking = mood === "speaking";
 
   return (
-    <motion.div
-      animate={{
-        y: mood === "thinking" ? [0, -2.5, 0] : [0, -1.8, 0],
-      }}
-      transition={{
-        duration: mood === "thinking" ? 1.5 : 3.4,
-        repeat: Infinity,
-        ease: "easeInOut",
-      }}
-      whileHover={{ scale: 1.04 }}
-      style={{ width: px, height: px }}
-      className={`relative shrink-0 select-none ${className}`}
-      aria-label="Henzy character"
+    <div
+      className={`relative shrink-0 select-none inline-flex items-center justify-center ${className}`}
+      aria-label="Henzy"
     >
       <svg
         viewBox="0 0 96 96"
@@ -67,7 +64,6 @@ export function HenzyAvatar({
         height={px}
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
-        className="overflow-visible"
       >
         <defs>
           <linearGradient
@@ -79,10 +75,9 @@ export function HenzyAvatar({
             gradientUnits="userSpaceOnUse"
           >
             <stop offset="0%" stopColor="#27272A" />
-            <stop offset="45%" stopColor="#121216" />
+            <stop offset="48%" stopColor="#121216" />
             <stop offset="100%" stopColor="#070709" />
           </linearGradient>
-
           <linearGradient
             id={`crest-${uid}`}
             x1="32"
@@ -94,7 +89,6 @@ export function HenzyAvatar({
             <stop offset="0%" stopColor="#FFFFFF" />
             <stop offset="100%" stopColor="#A1A1AA" />
           </linearGradient>
-
           <linearGradient
             id={`visor-${uid}`}
             x1="20"
@@ -108,39 +102,16 @@ export function HenzyAvatar({
           </linearGradient>
         </defs>
 
-        {/* Subtle Antenna / Signal Crest */}
-        <motion.g
-          animate={
-            isThinking
-              ? { rotate: [-4, 4, -4] }
-              : { rotate: [0, 0] }
-          }
-          transition={{ duration: 1.1, repeat: Infinity, ease: "easeInOut" }}
-          style={{ originX: "48px", originY: "20px" }}
-        >
-          <path
-            d="M48 9L48 18"
-            stroke={`url(#crest-${uid})`}
-            strokeWidth="3"
-            strokeLinecap="round"
-          />
-          <motion.circle
-            cx="48"
-            cy="8"
-            r="3.2"
-            fill={eyeAccent}
-            animate={{
-              opacity: isThinking || isSpeaking ? [0.45, 1, 0.45] : [0.75, 1, 0.75],
-            }}
-            transition={{
-              duration: isThinking ? 0.8 : 2.6,
-              repeat: Infinity,
-              ease: "easeInOut",
-            }}
-          />
-        </motion.g>
+        {/* Antenna Crest */}
+        <path
+          d="M48 9L48 18"
+          stroke={`url(#crest-${uid})`}
+          strokeWidth="3"
+          strokeLinecap="round"
+        />
+        <circle cx="48" cy="8" r="3" fill={eyeAccent} />
 
-        {/* Tactician Ear Fins */}
+        {/* Ear Fins */}
         <path
           d="M12 40C9 40 7 43 7 47V55C7 59 9 62 12 62H16V40H12Z"
           fill="#18181B"
@@ -154,7 +125,7 @@ export function HenzyAvatar({
           strokeWidth="1.5"
         />
 
-        {/* Sculpted Obsidian Chassis Head */}
+        {/* Chassis Head */}
         <rect
           x="15"
           y="18"
@@ -166,7 +137,7 @@ export function HenzyAvatar({
           strokeWidth="1.8"
         />
 
-        {/* Brushed Silver Crown Accent */}
+        {/* Crown Accent */}
         <path
           d="M32 18.5H64"
           stroke={`url(#crest-${uid})`}
@@ -175,7 +146,7 @@ export function HenzyAvatar({
           opacity="0.7"
         />
 
-        {/* Recessed Obsidian Visor */}
+        {/* Recessed Visor */}
         <rect
           x="22"
           y="30"
@@ -187,90 +158,40 @@ export function HenzyAvatar({
           strokeWidth="1.2"
         />
 
-        {/* Expressive Animated Optical Eyes */}
-        <motion.g
-          animate={
-            isThinking
-              ? { x: [-3.5, 3.5, -3.5] }
-              : { x: 0 }
-          }
-          transition={{
-            duration: 1.4,
-            repeat: isThinking ? Infinity : 0,
-            ease: "easeInOut",
-          }}
-        >
-          {/* Left Eye */}
-          <motion.rect
+        {/* Optical Eyes */}
+        <g className={isThinking ? "henzy-eye-thinking" : undefined}>
+          <rect
             x="31"
             y={mood === "alert" ? 43 : 40}
             width="10"
             height={mood === "alert" ? 6 : 11}
             rx="5"
             fill={eyeAccent}
-            animate={
-              mood === "idle" || mood === "speaking"
-                ? {
-                    scaleY: [1, 1, 0.1, 1, 1],
-                  }
-                : { scaleY: 1 }
-            }
-            transition={{
-              duration: 4.2,
-              times: [0, 0.45, 0.48, 0.51, 1],
-              repeat: Infinity,
-              ease: "easeInOut",
-            }}
-            style={{ originY: "45.5px" }}
           />
-          {/* Right Eye */}
-          <motion.rect
+          <rect
             x="55"
             y={mood === "alert" ? 43 : 40}
             width="10"
             height={mood === "alert" ? 6 : 11}
             rx="5"
             fill={eyeAccent}
-            animate={
-              mood === "idle" || mood === "speaking"
-                ? {
-                    scaleY: [1, 1, 0.1, 1, 1],
-                  }
-                : { scaleY: 1 }
-            }
-            transition={{
-              duration: 4.2,
-              times: [0, 0.45, 0.48, 0.51, 1],
-              repeat: Infinity,
-              ease: "easeInOut",
-            }}
-            style={{ originY: "45.5px" }}
           />
-        </motion.g>
+        </g>
 
-        {/* Visor Micro-Voice Waveform / Spine Line */}
+        {/* Mouth / Active Waveform */}
         {isSpeaking ? (
           <g>
-            {[38, 43, 48, 53, 58].map((xPos, idx) => (
-              <motion.line
-                key={xPos}
-                x1={xPos}
+            {WAVE_BARS.map((bar) => (
+              <line
+                key={bar.x}
+                x1={bar.x}
                 y1="57"
-                x2={xPos}
+                x2={bar.x}
                 y2="61"
                 stroke={eyeAccent}
                 strokeWidth="2"
                 strokeLinecap="round"
-                animate={{
-                  scaleY: [0.5, 1.5, 0.6],
-                }}
-                transition={{
-                  duration: 0.48,
-                  delay: idx * 0.08,
-                  repeat: Infinity,
-                  ease: "easeInOut",
-                }}
-                style={{ originY: "59px" }}
+                className={`henzy-wave-bar ${bar.delayClass}`}
               />
             ))}
           </g>
@@ -292,6 +213,6 @@ export function HenzyAvatar({
           strokeLinecap="round"
         />
       </svg>
-    </motion.div>
+    </div>
   );
-}
+});

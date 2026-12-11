@@ -3,7 +3,7 @@
 // in both Node.js Express (server.ts) and Cloudflare Pages Functions (functions/api/[[route]].ts).
 
 export const VALID_GEMINI_PRIMARY_MODEL = "gemini-4-hydrogen" as const;
-export const VALID_GEMINI_FALLBACK_MODEL = "gemini-3.1-flash-lite" as const;
+export const VALID_GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite" as const;
 export const VALID_GEMINI_MODEL_CHAIN = [
   VALID_GEMINI_PRIMARY_MODEL,
   VALID_GEMINI_FALLBACK_MODEL,

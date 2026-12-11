@@ -29,10 +29,57 @@
   }
 }
 
+/* Paint containment for high-density live screener rows */
+.dex-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}
+
+/* Lightweight CSS-only active states for HenzyAvatar (idle stays static) */
+@keyframes henzy-eye-scan {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-3px);
+  }
+  75% {
+    transform: translateX(3px);
+  }
+}
+
+@keyframes henzy-wave {
+  0%, 100% {
+    transform: scaleY(0.55);
+  }
+  50% {
+    transform: scaleY(1.45);
+  }
+}
+
+.henzy-eye-thinking {
+  animation: henzy-eye-scan 1.3s ease-in-out infinite;
+  will-change: transform;
+}
+
+.henzy-wave-bar {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: henzy-wave 0.52s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .henzy-eye-thinking,
+  .henzy-wave-bar {
+    animation: none;
+  }
+}
+
 /* Minimal scrollbars */
 ::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
@@ -73,7 +120,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   z-index: 10000 !important;
   background-color: #ffffff !important;
   border: 1px solid rgba(15, 23, 42, 0.12) !important;
-  border-radius: 20px !important;
+  border-radius: 16px !important;
   font-family: var(--font-sans) !important;
   box-shadow: 0 24px 48px rgba(15, 23, 42, 0.18) !important;
 }
@@ -84,7 +131,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 }
 
 .wallet-adapter-modal-list .wallet-adapter-button {
-  border-radius: 12px !important;
+  border-radius: 10px !important;
   font-family: var(--font-sans) !important;
   color: #0f172a !important;
 }
@@ -94,7 +141,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 }
 
 html.dark .wallet-adapter-modal-wrapper {
-  background-color: #0c0c0f !important;
+  background-color: #0a0a0d !important;
   border: 1px solid rgba(255, 255, 255, 0.12) !important;
   box-shadow: 0 24px 48px rgba(0, 0, 0, 0.85) !important;
 }

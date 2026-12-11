@@ -100,6 +100,8 @@ function formatGeminiError(err: unknown): {
   status: number;
   transient: boolean;
   fatalKeyError: boolean;
+  dailyQuotaExhausted: boolean;
+  skipModelInRequest: boolean;
 } {
   const errObj = err as { message?: string; status?: number; code?: number };
   const rawMsg =
@@ -120,20 +122,29 @@ function formatGeminiError(err: unknown): {
             ? 503
             : /429|RESOURCE_EXHAUSTED/i.test(rawMsg)
               ? 429
-              : /403|PERMISSION_DENIED/i.test(rawMsg)
-                ? 403
-                : /401/i.test(rawMsg)
-                  ? 401
-                  : 500;
+              : /404|NOT_FOUND/i.test(rawMsg)
+                ? 404
+                : /403|PERMISSION_DENIED/i.test(rawMsg)
+                  ? 403
+                  : /401/i.test(rawMsg)
+                    ? 401
+                    : 500;
   const fatalKeyError =
     status === 401 ||
     status === 403 ||
     /API_KEY_INVALID|API key not valid|API key expired|invalid api key|not configured|PERMISSION_DENIED/i.test(
       clean
     );
+  const dailyQuotaExhausted =
+    (status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(rawMsg)) &&
+    /free_tier_requests|requests per day|daily limit|GenerateRequestsPerDay/i.test(
+      rawMsg
+    );
+  const skipModelInRequest = dailyQuotaExhausted || status === 404;
   const transient =
     status === 503 ||
     status === 429 ||
+    status === 404 ||
     status === 500 ||
     status === 502 ||
     status === 504 ||
@@ -147,6 +158,8 @@ function formatGeminiError(err: unknown): {
       status: status === 403 ? 403 : 401,
       transient: false,
       fatalKeyError: true,
+      dailyQuotaExhausted: false,
+      skipModelInRequest: true,
     };
   }
   if (status === 503 || status === 504 || /high demand|UNAVAILABLE|timed out/i.test(clean)) {
@@ -156,6 +169,8 @@ function formatGeminiError(err: unknown): {
       status: status === 504 ? 504 : 503,
       transient: true,
       fatalKeyError: false,
+      dailyQuotaExhausted: false,
+      skipModelInRequest: false,
     };
   }
   if (status === 429 || /RESOURCE_EXHAUSTED|rate limit|quota/i.test(clean)) {
@@ -165,6 +180,8 @@ function formatGeminiError(err: unknown): {
       status: 429,
       transient: true,
       fatalKeyError: false,
+      dailyQuotaExhausted,
+      skipModelInRequest,
     };
   }
   return {
@@ -172,6 +189,8 @@ function formatGeminiError(err: unknown): {
     status,
     transient,
     fatalKeyError: false,
+    dailyQuotaExhausted: false,
+    skipModelInRequest,
   };
 }
 
@@ -197,9 +216,17 @@ function buildRetrySchedule(preferLightPrimary?: boolean): string[] {
     : [first, first, first];
 }
 
-function markModelCooldown(model: string, status: number) {
-  if (status === 429 || status === 503 || status === 504 || status === 404) {
-    modelCooldownUntil.set(model, Date.now() + 20_000);
+function markModelCooldown(
+  model: string,
+  status: number,
+  dailyQuotaExhausted = false
+) {
+  if (dailyQuotaExhausted) {
+    modelCooldownUntil.set(model, Date.now() + 15 * 60_000);
+  } else if (status === 404) {
+    modelCooldownUntil.set(model, Date.now() + 10 * 60_000);
+  } else if (status === 429 || status === 503 || status === 504) {
+    modelCooldownUntil.set(model, Date.now() + 30_000);
   }
 }
 
@@ -210,27 +237,39 @@ function clearModelCooldown(model: string) {
 async function generateWithFallback(
   ai: GoogleGenAI,
   paramsForModel: (model: string) => Parameters<GoogleGenAI["models"]["generateContent"]>[0],
-  options?: { preferLightPrimary?: boolean }
+  options?: { preferLightPrimary?: boolean; onModelUsed?: (model: string) => void }
 ) {
   const schedule = buildRetrySchedule(options?.preferLightPrimary);
-  const backoffsMs = [0, 300, 850, 1400];
+  const skippedModels = new Set<string>();
+  const triedModels = new Set<string>();
+  const retryBackoffsMs = [600, 1500];
+  let retryCount = 0;
   let lastErr: unknown;
   for (let i = 0; i < schedule.length; i++) {
     const model = schedule[i];
-    const delay = backoffsMs[i] ?? 1000;
-    if (delay > 0) await sleep(delay + Math.floor(Math.random() * 150));
+    if (skippedModels.has(model)) continue;
+    if (triedModels.has(model)) {
+      const delay = retryBackoffsMs[retryCount] ?? 1500;
+      retryCount += 1;
+      await sleep(delay + Math.floor(Math.random() * 150));
+    }
+    triedModels.add(model);
     try {
       const res = await withTimeout(
         ai.models.generateContent(paramsForModel(model)),
-        20_000,
+        25_000,
         `gemini:${model}`
       );
       clearModelCooldown(model);
+      options?.onModelUsed?.(model);
       return res;
     } catch (err) {
       lastErr = err;
       const info = formatGeminiError(err);
-      markModelCooldown(model, info.status);
+      markModelCooldown(model, info.status, info.dailyQuotaExhausted);
+      if (info.skipModelInRequest) {
+        skippedModels.add(model);
+      }
       if (info.fatalKeyError || !info.transient) {
         throw err;
       }
@@ -374,19 +413,25 @@ async function startServer() {
     const started = Date.now();
     try {
       const ai = getGeminiClient();
+      let usedModel: string = VALID_GEMINI_FALLBACK_MODEL;
       const response = await generateWithFallback(
         ai,
         (model) => ({
           model,
           contents: "Reply with OK.",
         }),
-        { preferLightPrimary: true }
+        {
+          preferLightPrimary: true,
+          onModelUsed: (m) => {
+            usedModel = m;
+          },
+        }
       );
       res.json({
         ...basePayload,
         probe: {
           ok: Boolean(response.text?.trim()),
-          model: VALID_GEMINI_FALLBACK_MODEL,
+          model: usedModel,
           latencyMs: Date.now() - started,
         },
       });
@@ -1420,6 +1465,7 @@ async function startServer() {
 
     try {
       const ai = getGeminiClient();
+      let usedModel: string = VALID_GEMINI_PRIMARY_MODEL;
       const response = await generateWithFallback(ai, (model) => ({
         model,
         contents: `Analyze this Solana token for rug-pull, concentration, liquidity, and structural risk. Reason skeptically across all signals and return structured JSON.\n\n${promptContext}`,
@@ -1482,7 +1528,11 @@ async function startServer() {
             ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
             : {}),
         },
-      }));
+      }), {
+        onModelUsed: (m) => {
+          usedModel = m;
+        },
+      });
 
       const rawVerdict = JSON.parse((response.text ?? "{}").trim());
       const verdict = normalizeRugVerdict(rawVerdict);
@@ -1499,7 +1549,7 @@ async function startServer() {
             ? `CoinGecko (${market.coingeckoId})`
             : "Unindexed on CoinGecko (DexScreener fallback)",
           solanaRpc: onChain.rpcSource,
-          aiModel: VALID_GEMINI_PRIMARY_MODEL,
+          aiModel: usedModel,
         },
       };
 
@@ -1535,15 +1585,23 @@ async function startServer() {
     try {
       const ai = getGeminiClient();
       const schedule = buildRetrySchedule();
-      const backoffsMs = [0, 300, 800, 1400];
+      const skippedModels = new Set<string>();
+      const triedModels = new Set<string>();
+      const retryBackoffsMs = [600, 1500];
+      let retryCount = 0;
 
       let completed = false;
       let lastErr: unknown;
 
       for (let i = 0; i < schedule.length; i++) {
         const model = schedule[i];
-        const delay = backoffsMs[i] ?? 1000;
-        if (delay > 0) await sleep(delay + Math.floor(Math.random() * 150));
+        if (skippedModels.has(model)) continue;
+        if (triedModels.has(model)) {
+          const delay = retryBackoffsMs[retryCount] ?? 1500;
+          retryCount += 1;
+          await sleep(delay + Math.floor(Math.random() * 150));
+        }
+        triedModels.add(model);
 
         const modelParts: Record<string, unknown>[] = [];
         const collectedFunctionCalls: unknown[] = [];
@@ -1640,7 +1698,10 @@ async function startServer() {
         } catch (attemptErr) {
           lastErr = attemptErr;
           const info = formatGeminiError(attemptErr);
-          markModelCooldown(model, info.status);
+          markModelCooldown(model, info.status, info.dailyQuotaExhausted);
+          if (info.skipModelInRequest) {
+            skippedModels.add(model);
+          }
           // Only retry or switch model if nothing has been streamed to client yet
           if (sentAnyOutput) {
             throw attemptErr;

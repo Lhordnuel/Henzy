@@ -11,25 +11,23 @@ import { PublicKey } from "@solana/web3.js";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import {
   Briefcase,
+  ChevronDown,
+  FileText,
   LayoutGrid,
-  Loader2,
   LogIn,
   LogOut,
   MessageSquare,
   Monitor,
   Moon,
-  PanelLeft,
-  Search,
-  Settings,
-  ShieldAlert,
+  RotateCcw,
+  SlidersHorizontal,
   Sun,
+  User as UserIcon,
   Wallet as WalletIcon,
-  Wrench,
 } from "lucide-react";
-import { AnimatePresence, MotionConfig, motion } from "motion/react";
+import { AnimatePresence, MotionConfig } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChartModal } from "./components/ChartModal";
-import { ChatPanel } from "./components/ChatPanel";
 import {
   type ChartModalTarget,
   DexScreenerTable,
@@ -42,6 +40,10 @@ import { OnboardingChat } from "./components/OnboardingChat";
 import { SidebarPanel } from "./components/SidebarPanel";
 import { TokenAuditDrawer } from "./components/TokenAuditDrawer";
 import { WalletAuthGate } from "./components/WalletAuthGate";
+import {
+  type WorkspaceChatHandle,
+  WorkspaceChatPane,
+} from "./components/WorkspaceChatPane";
 import {
   ThemeProvider,
   type ThemeMode,
@@ -58,17 +60,10 @@ import {
   ensureUserProfile,
   setFirestoreActiveUser,
 } from "./services/firestoreSync";
-import { type GeminiContent, sendHenzyMessage } from "./services/henzyChat";
-import { runMemeResearch } from "./services/memeResearch";
-import { scanAndMaybeTextFirst } from "./services/opportunityScanner";
 import {
   computePortfolioSnapshot,
   getLivePaperPortfolio,
 } from "./services/portfolio";
-import {
-  fetchGeminiHealth,
-  isValidSolanaMintFormat,
-} from "./services/rugAnalyzer";
 import {
   fetchSolanaWalletContext,
   getEffectiveSolanaPublicKey,
@@ -78,7 +73,6 @@ import {
 import {
   loadAfterReport,
   loadAuditLog,
-  loadChatMessages,
   loadDrafts,
   loadLocalMode,
   loadMorningBrief,
@@ -87,18 +81,14 @@ import {
   loadPortfolio,
   loadUserMemory,
   loadVoiceProfile,
-  saveChatMessages,
   saveLocalMode,
   saveOnboarding,
   syncLocalFromFirestore,
 } from "./services/storage";
-import { learnFromConversation } from "./services/userLearning";
 import type {
   AfterReportData,
   AuditLogEntry,
-  ChatMessage,
   DraftedPost,
-  GeminiHealthDiagnostic,
   HenzyUserMemory,
   MorningBriefData,
   PortfolioSnapshot,
@@ -109,96 +99,52 @@ import type {
 } from "./types/henzy";
 
 type AppView = "landing" | "onboarding" | "workspace";
+type RightSurfaceMode = "closed" | "audit" | "chat";
+type ChatPaneSize = "split" | "fullscreen";
+type PrimarySection = "scanner" | "positions" | "studio";
 
-function dedupeClientError(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  if (trimmed.length >= 20) {
-    const half = Math.floor(trimmed.length / 2);
-    const first = trimmed.slice(0, half).trim();
-    const second = trimmed.slice(half).trim();
-    if (first === second) return first;
+function safeSig(value: unknown): string {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(Date.now());
   }
-  const parts = trimmed
-    .split(/(?<=[.!?])\s*/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (parts.length > 1) {
-    const seen = new Set<string>();
-    const unique: string[] = [];
-    for (const part of parts) {
-      if (!seen.has(part)) {
-        seen.add(part);
-        unique.push(part);
-      }
-    }
-    return unique.join(" ");
-  }
-  return trimmed;
 }
 
 function HenzyWorkspace({
   firebaseUser,
   onSignOut,
   onOpenAuthGate,
+  onReplayOnboarding,
 }: {
   firebaseUser: User | null;
   onSignOut: () => void;
   onOpenAuthGate: () => void;
+  onReplayOnboarding: () => void;
 }) {
   const { publicKey, connected } = useWallet();
-  const { themeMode, resolvedTheme, setThemeMode } = useTheme();
+  const { themeMode, setThemeMode } = useTheme();
 
-  // DEX-first workspace state
   const [screenerFeed, setScreenerFeed] = useState<ScreenerFeedTab>("launches");
-  const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
+  const lastScannerFeedRef = useRef<"launches" | "trending">("launches");
+
   const [inspectedToken, setInspectedToken] =
     useState<InspectedTokenTarget | null>(null);
-  const [chartTarget, setChartTarget] = useState<ChartModalTarget | null>(null);
-  const [chatOpen, setChatOpen] = useState(false);
-  const [rightFocus, setRightFocus] = useState<"audit" | "chat">("audit");
+  const [rightMode, setRightMode] = useState<RightSurfaceMode>("closed");
+  const [chatSize, setChatSize] = useState<ChatPaneSize>("split");
   const [chatUnread, setChatUnread] = useState(false);
-  const [caInput, setCaInput] = useState("");
-  const [caError, setCaError] = useState<string | null>(null);
-  const [caResolving, setCaResolving] = useState(false);
-  const [scanningNow, setScanningNow] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [probingGemini, setProbingGemini] = useState(false);
-  const [geminiDiag, setGeminiDiag] = useState<GeminiHealthDiagnostic | null>(
-    null
-  );
-  const settingsRef = useRef<HTMLDivElement>(null);
-  const chatOpenRef = useRef(chatOpen);
-  chatOpenRef.current = chatOpen;
 
-  useEffect(() => {
-    if (!settingsOpen) return;
-    const handlePointerDown = (ev: MouseEvent) => {
-      if (
-        settingsRef.current &&
-        !settingsRef.current.contains(ev.target as Node)
-      ) {
-        setSettingsOpen(false);
-      }
-    };
-    const handleKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        setSettingsOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [settingsOpen]);
+  const [mandateDrawerOpen, setMandateDrawerOpen] = useState(false);
+  const [chartTarget, setChartTarget] = useState<ChartModalTarget | null>(null);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+  const chatPaneRef = useRef<WorkspaceChatHandle>(null);
 
   const [portfolio, setPortfolio] = useState<PortfolioSnapshot>(() =>
     computePortfolioSnapshot(loadPortfolio())
   );
   const [refreshingPortfolio, setRefreshingPortfolio] = useState(false);
-
   const [walletContext, setWalletContext] = useState<WalletContextData>(() =>
     getLatestWalletContextSnapshot()
   );
@@ -229,21 +175,54 @@ function HenzyWorkspace({
     () => loadOnboarding().walletAddress || ""
   );
 
-  const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    loadChatMessages()
-  );
-  const [geminiHistory, setGeminiHistory] = useState<GeminiContent[]>(() => {
-    const saved = loadChatMessages();
-    return saved
-      .filter((m) => !m.isError)
-      .map((m) => ({
-        role: m.role === "user" ? "user" : "model",
-        parts: [{ text: m.text }],
-      }));
+  const syncSigRef = useRef({
+    portfolio: safeSig(portfolio),
+    morningBrief: safeSig(morningBrief),
+    afterReport: safeSig(afterReport),
+    pastPostsRaw,
+    voiceProfile: safeSig(voiceProfile),
+    drafts: safeSig(drafts),
+    auditLog: safeSig(auditLog),
+    userMemory: safeSig(userMemory),
+    tradingFocus,
+    linkedWalletAddress,
   });
-  const [isSending, setIsSending] = useState(false);
-  const [streamingText, setStreamingText] = useState("");
-  const [toolStatus, setToolStatus] = useState<string | null>(null);
+
+  // Dismiss account popover on outside pointer down
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (
+        accountMenuRef.current &&
+        !accountMenuRef.current.contains(ev.target as Node)
+      ) {
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [accountMenuOpen]);
+
+  // Escape exits menu, mandate drawer, or full-screen chat back to 50/50 split
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape") return;
+      if (accountMenuOpen) {
+        setAccountMenuOpen(false);
+        return;
+      }
+      if (chartTarget) return;
+      if (mandateDrawerOpen) {
+        setMandateDrawerOpen(false);
+        return;
+      }
+      if (rightMode === "chat" && chatSize === "fullscreen") {
+        setChatSize("split");
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [accountMenuOpen, chartTarget, mandateDrawerOpen, rightMode, chatSize]);
 
   const refreshPortfolioLive = useCallback(
     async (liveMintPrices?: Record<string, number>) => {
@@ -253,7 +232,11 @@ function HenzyWorkspace({
       }
       try {
         const snap = await getLivePaperPortfolio(liveMintPrices);
-        setPortfolio(snap);
+        const nextSig = safeSig(snap);
+        if (nextSig !== syncSigRef.current.portfolio) {
+          syncSigRef.current.portfolio = nextSig;
+          setPortfolio(snap);
+        }
       } finally {
         if (!isBackgroundTick) {
           setRefreshingPortfolio(false);
@@ -263,48 +246,85 @@ function HenzyWorkspace({
     []
   );
 
+  // Sync persisted workspace slices only when their serialized payload actually changed
   useEffect(() => {
     const syncState = () => {
-      setPortfolio(computePortfolioSnapshot(loadPortfolio()));
-      setMorningBrief(loadMorningBrief());
-      setAfterReport(loadAfterReport());
-      setPastPostsRaw(loadPastPostsRaw());
-      setVoiceProfile(loadVoiceProfile());
-      setDrafts(loadDrafts());
-      setAuditLog(loadAuditLog());
-      setUserMemory(loadUserMemory());
+      const sigs = syncSigRef.current;
+
+      const nextPortfolio = computePortfolioSnapshot(loadPortfolio());
+      const pSig = safeSig(nextPortfolio);
+      if (pSig !== sigs.portfolio) {
+        sigs.portfolio = pSig;
+        setPortfolio(nextPortfolio);
+      }
+
+      const nextBrief = loadMorningBrief();
+      const bSig = safeSig(nextBrief);
+      if (bSig !== sigs.morningBrief) {
+        sigs.morningBrief = bSig;
+        setMorningBrief(nextBrief);
+      }
+
+      const nextAfter = loadAfterReport();
+      const aSig = safeSig(nextAfter);
+      if (aSig !== sigs.afterReport) {
+        sigs.afterReport = aSig;
+        setAfterReport(nextAfter);
+      }
+
+      const nextPosts = loadPastPostsRaw();
+      if (nextPosts !== sigs.pastPostsRaw) {
+        sigs.pastPostsRaw = nextPosts;
+        setPastPostsRaw(nextPosts);
+      }
+
+      const nextVoice = loadVoiceProfile();
+      const vSig = safeSig(nextVoice);
+      if (vSig !== sigs.voiceProfile) {
+        sigs.voiceProfile = vSig;
+        setVoiceProfile(nextVoice);
+      }
+
+      const nextDrafts = loadDrafts();
+      const dSig = safeSig(nextDrafts);
+      if (dSig !== sigs.drafts) {
+        sigs.drafts = dSig;
+        setDrafts(nextDrafts);
+      }
+
+      const nextAudit = loadAuditLog();
+      const auSig = safeSig(nextAudit);
+      if (auSig !== sigs.auditLog) {
+        sigs.auditLog = auSig;
+        setAuditLog(nextAudit);
+      }
+
+      const nextMemory = loadUserMemory();
+      const mSig = safeSig(nextMemory);
+      if (mSig !== sigs.userMemory) {
+        sigs.userMemory = mSig;
+        setUserMemory(nextMemory);
+      }
+
       const latestOnboarding = loadOnboarding();
-      setTradingFocus(latestOnboarding.tradingFocus);
-      setLinkedWalletAddress(latestOnboarding.walletAddress || "");
-      const restoredMsgs = loadChatMessages();
-      setMessages((prev) => {
-        if (
-          !chatOpenRef.current &&
-          restoredMsgs.length > prev.length &&
-          restoredMsgs[restoredMsgs.length - 1]?.role === "henzy"
-        ) {
-          setChatUnread(true);
-        }
-        return restoredMsgs;
-      });
-      setGeminiHistory((prev) =>
-        prev.length === 0 && restoredMsgs.length > 0
-          ? restoredMsgs
-              .filter((m) => !m.isError)
-              .map((m) => ({
-                role: m.role === "user" ? "user" : "model",
-                parts: [{ text: m.text }],
-              }))
-          : prev
-      );
+      if (latestOnboarding.tradingFocus !== sigs.tradingFocus) {
+        sigs.tradingFocus = latestOnboarding.tradingFocus;
+        setTradingFocus(latestOnboarding.tradingFocus);
+      }
+      const nextWallet = latestOnboarding.walletAddress || "";
+      if (nextWallet !== sigs.linkedWalletAddress) {
+        sigs.linkedWalletAddress = nextWallet;
+        setLinkedWalletAddress(nextWallet);
+      }
     };
+
     window.addEventListener("henzy-state-updated", syncState);
     return () => window.removeEventListener("henzy-state-updated", syncState);
   }, []);
 
   useEffect(() => {
     if (loadPortfolio().positions.length > 0) {
-      refreshPortfolioLive();
+      void refreshPortfolioLive();
     }
   }, [refreshPortfolioLive]);
 
@@ -320,94 +340,64 @@ function HenzyWorkspace({
     }
     setActiveSolanaPublicKey(effectivePk);
     if (effectivePk) {
-      fetchSolanaWalletContext(effectivePk).then(setWalletContext);
+      void fetchSolanaWalletContext(effectivePk).then(setWalletContext);
     } else {
       setWalletContext(getLatestWalletContextSnapshot());
     }
   }, [connected, publicKey, linkedWalletAddress]);
 
-  const handleScanOpportunity = useCallback(
-    async (opts?: { force?: boolean; isInitialGreeting?: boolean }) => {
-      if (isSending) return;
-      setScanningNow(true);
-      try {
-        await scanAndMaybeTextFirst(opts);
-      } finally {
-        setScanningNow(false);
-      }
-    },
-    [isSending]
-  );
-
-  // Henzy proactively texts first when entering workspace or when an opportunity forms
-  useEffect(() => {
-    const initialTimer = setTimeout(() => {
-      const existing = loadChatMessages();
-      if (existing.length === 0) {
-        void handleScanOpportunity({ isInitialGreeting: true });
-      } else {
-        void handleScanOpportunity({ force: false });
-      }
-    }, 2200);
-
-    const interval = setInterval(() => {
-      void handleScanOpportunity({ force: false });
-    }, 4 * 60 * 1000);
-
-    return () => {
-      clearTimeout(initialTimer);
-      clearInterval(interval);
-    };
-  }, [handleScanOpportunity]);
-
-  const handleOpenOpportunity = useCallback((opp: ProactiveOpportunityMeta) => {
-    setChartTarget({
-      coinId: opp.coinId,
-      symbol: opp.symbol,
-      name: opp.symbol,
-    });
-  }, []);
-
-  useEffect(() => {
-    if (chatOpen) {
-      setChatUnread(false);
+  const handleFeedChange = useCallback((feed: ScreenerFeedTab) => {
+    if (feed === "launches" || feed === "trending") {
+      lastScannerFeedRef.current = feed;
     }
-  }, [chatOpen]);
+    setScreenerFeed(feed);
+  }, []);
 
-  const toggleLeftDrawer = useCallback(() => {
-    setLeftDrawerOpen((open) => {
-      const next = !open;
-      if (next && typeof window !== "undefined" && window.innerWidth < 1024) {
-        setInspectedToken(null);
-        setChatOpen(false);
-      }
-      return next;
+  const handleSelectSection = useCallback((section: PrimarySection) => {
+    if (section === "scanner") {
+      setScreenerFeed(lastScannerFeedRef.current);
+    } else {
+      setScreenerFeed(section);
+    }
+    setMandateDrawerOpen(false);
+    // Drop full-screen chat back to 50/50 split so the chosen section is immediately visible
+    setChatSize((prev) => (prev === "fullscreen" ? "split" : prev));
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      setRightMode("closed");
+    }
+  }, []);
+
+  const handleToggleChat = useCallback(() => {
+    setMandateDrawerOpen(false);
+    setRightMode((prev) => {
+      if (prev === "chat") return "closed";
+      setChatSize("split");
+      setChatUnread(false);
+      return "chat";
     });
   }, []);
 
-  const toggleChatPanel = useCallback(() => {
-    setChatOpen((open) => {
-      const next = !open;
-      if (next) {
-        setRightFocus("chat");
-        setChatUnread(false);
-        if (typeof window !== "undefined" && window.innerWidth < 1024) {
-          setLeftDrawerOpen(false);
-        }
-      } else if (inspectedToken) {
-        setRightFocus("audit");
-      }
-      return next;
-    });
-  }, [inspectedToken]);
+  const handleToggleChatSize = useCallback(() => {
+    setChatSize((prev) => (prev === "split" ? "fullscreen" : "split"));
+  }, []);
+
+  const handleCloseChat = useCallback(() => {
+    setRightMode("closed");
+  }, []);
+
+  const handleReturnToAudit = useCallback(() => {
+    setRightMode("audit");
+  }, []);
+
+  const handleCloseAudit = useCallback(() => {
+    setInspectedToken(null);
+    setRightMode((prev) => (prev === "audit" ? "closed" : prev));
+  }, []);
 
   const handleSelectToken = useCallback((target: InspectedTokenTarget) => {
     setInspectedToken(target);
-    setRightFocus("audit");
-    setCaError(null);
-    if (typeof window !== "undefined" && window.innerWidth < 1024) {
-      setLeftDrawerOpen(false);
-    }
+    setMandateDrawerOpen(false);
+    setRightMode("audit");
   }, []);
 
   const handleScanTokenMint = useCallback((mint: string) => {
@@ -418,356 +408,269 @@ function HenzyWorkspace({
       name: "Solana Token",
       defaultTab: "rug",
     });
-    setRightFocus("audit");
-    setCaError(null);
-    if (typeof window !== "undefined" && window.innerWidth < 1024) {
-      setLeftDrawerOpen(false);
-    }
+    setMandateDrawerOpen(false);
+    setRightMode("audit");
   }, []);
 
-  const handleQuickCaSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = caInput.trim();
-    if (!q) return;
-    setCaError(null);
-
-    if (isValidSolanaMintFormat(q)) {
-      handleScanTokenMint(q);
-      setCaInput("");
-      return;
-    }
-
-    setCaResolving(true);
-    try {
-      const rep = await runMemeResearch(q);
-      if (rep.found && rep.mint) {
-        handleSelectToken({
-          mint: rep.mint,
-          coinId: normalizeCoinId(rep.symbol),
-          symbol: rep.symbol,
-          name: rep.name,
-          priceUsd: rep.priceUsd,
-          defaultTab: "rug",
-        });
-        setCaInput("");
-      } else {
-        setCaError("Paste a valid Solana CA (32-44 char Base58) or active ticker.");
-      }
-    } catch {
-      setCaError("Unable to resolve ticker — paste full Solana mint address.");
-    } finally {
-      setCaResolving(false);
-    }
-  };
-
-  const handleTestGeminiServer = useCallback(async () => {
-    setProbingGemini(true);
-    try {
-      const diag = await fetchGeminiHealth(true);
-      setGeminiDiag(diag);
-    } catch (err) {
-      setGeminiDiag({
-        ok: false,
-        hasGeminiKey: false,
-        probe: {
-          ok: false,
-          error: err instanceof Error ? err.message : "Health check failed.",
-        },
-      });
-    } finally {
-      setProbingGemini(false);
-    }
+  const handleOpenChart = useCallback((target: ChartModalTarget) => {
+    setChartTarget(target);
   }, []);
 
-  const handleAuditWallet = (ctx: WalletContextData) => {
-    const topHoldings = ctx.tokens
-      .slice(0, 5)
-      .map(
-        (t) =>
-          `${t.symbol}: ${t.amount.toLocaleString(undefined, { maximumFractionDigits: 3 })} ($${(t.usdValue ?? 0).toFixed(2)}, ${t.riskLevel || "verified"})`
-      )
-      .join("; ");
-    const prompt = `Audit my linked Solana wallet (${ctx.address}): ${ctx.sol.toFixed(4)} SOL ($${(ctx.solUsdValue ?? 0).toFixed(2)}), total ~$${(ctx.totalUsdValue ?? 0).toFixed(2)}. Holdings: ${topHoldings || "SOL only"}.${ctx.riskFlags?.length ? ` Flags: ${ctx.riskFlags.join(" | ")}.` : ""} Check concentration vs my mandate and tell me which CA to deep-scan or trim.`;
-    setLeftDrawerOpen(false);
-    setChatOpen(true);
-    setRightFocus("chat");
-    void handleSendMessage(prompt);
-  };
+  const handleCloseChart = useCallback(() => {
+    setChartTarget(null);
+  }, []);
 
-  const handleSendMessage = async (
-    text: string,
-    options?: { retryErrorId?: string }
-  ) => {
-    const trimmed = text.trim();
-    if (!trimmed || isSending) return;
+  const handleOpenOpportunity = useCallback((opp: ProactiveOpportunityMeta) => {
+    setChartTarget({
+      coinId: opp.coinId,
+      symbol: opp.symbol,
+      name: opp.symbol,
+    });
+  }, []);
 
-    setChatOpen(true);
-    setRightFocus("chat");
+  const handleOpenStudioFromTool = useCallback(() => {
+    setScreenerFeed("studio");
+    setChatSize((prev) => (prev === "fullscreen" ? "split" : prev));
+  }, []);
 
-    let baseMessages = messages;
-    if (options?.retryErrorId) {
-      baseMessages = messages.filter((m) => m.id !== options.retryErrorId);
-    } else {
-      const userMsg: ChatMessage = {
-        id: `msg_u_${Date.now()}`,
-        role: "user",
-        text: trimmed,
-        timestamp: new Date().toISOString(),
-      };
-      baseMessages = [...messages, userMsg];
-    }
+  const handleSendPromptToChat = useCallback((prompt: string) => {
+    setMandateDrawerOpen(false);
+    setRightMode("chat");
+    setChatUnread(false);
+    chatPaneRef.current?.sendPrompt(prompt);
+  }, []);
 
-    setMessages(baseMessages);
-    saveChatMessages(baseMessages);
+  const handleAuditWallet = useCallback(
+    (ctx: WalletContextData) => {
+      const topHoldings = ctx.tokens
+        .slice(0, 5)
+        .map(
+          (t) =>
+            `${t.symbol}: ${t.amount.toLocaleString(undefined, { maximumFractionDigits: 3 })} ($${(t.usdValue ?? 0).toFixed(2)}, ${t.riskLevel || "verified"})`
+        )
+        .join("; ");
+      const prompt = `Audit my linked Solana wallet (${ctx.address}): ${ctx.sol.toFixed(4)} SOL ($${(ctx.solUsdValue ?? 0).toFixed(2)}), total ~$${(ctx.totalUsdValue ?? 0).toFixed(2)}. Holdings: ${topHoldings || "SOL only"}.${ctx.riskFlags?.length ? ` Flags: ${ctx.riskFlags.join(" | ")}.` : ""} Check concentration vs my mandate and tell me which CA to deep-scan or trim.`;
+      handleSendPromptToChat(prompt);
+    },
+    [handleSendPromptToChat]
+  );
 
-    setIsSending(true);
-    setStreamingText("");
-    setToolStatus(null);
+  const handleOpenMandateDrawer = useCallback(() => {
+    setAccountMenuOpen(false);
+    setMandateDrawerOpen(true);
+  }, []);
 
-    try {
-      const result = await sendHenzyMessage(geminiHistory, trimmed, {
-        onTextChunk: (delta) => {
-          setStreamingText((prev) => prev + delta);
-        },
-        onToolStatus: (status) => {
-          setToolStatus(status);
-        },
-        onToolCalled: (toolName) => {
-          if (
-            toolName === "generate_morning_brief" ||
-            toolName === "generate_after_report" ||
-            toolName === "draft_content" ||
-            toolName === "analyze_user_voice"
-          ) {
-            setScreenerFeed("studio");
-          }
-        },
-      });
+  const studioProps = useMemo(
+    () => ({
+      morningBrief,
+      afterReport,
+      pastPostsRaw,
+      voiceProfile,
+      drafts,
+      auditLog,
+      userMemory,
+      onTriggerPrompt: handleSendPromptToChat,
+    }),
+    [
+      morningBrief,
+      afterReport,
+      pastPostsRaw,
+      voiceProfile,
+      drafts,
+      auditLog,
+      userMemory,
+      handleSendPromptToChat,
+    ]
+  );
 
-      const assistantMsg: ChatMessage = {
-        id: `msg_h_${Date.now()}`,
-        role: "henzy",
-        text:
-          result.finalText ||
-          "Completed tool checks. Let me know what you'd like to do next.",
-        timestamp: new Date().toISOString(),
-        toolCalls: result.toolsInvoked,
-      };
+  const activeSection: PrimarySection =
+    screenerFeed === "positions"
+      ? "positions"
+      : screenerFeed === "studio"
+        ? "studio"
+        : "scanner";
 
-      const finalMessages = [...baseMessages, assistantMsg];
-      setMessages(finalMessages);
-      saveChatMessages(finalMessages);
-      setGeminiHistory(result.updatedHistory);
-      void learnFromConversation(finalMessages);
-    } catch (err) {
-      const errMessage = dedupeClientError(
-        err instanceof Error ? err.message : "Failed to reach Henzy."
-      );
-      const errorMsg: ChatMessage = {
-        id: `msg_e_${Date.now()}`,
-        role: "henzy",
-        text: errMessage,
-        timestamp: new Date().toISOString(),
-        isError: true,
-      };
-      const finalMessages = [...baseMessages, errorMsg];
-      setMessages(finalMessages);
-      saveChatMessages(finalMessages);
-    } finally {
-      setIsSending(false);
-      setStreamingText("");
-      setToolStatus(null);
-    }
-  };
+  const isChatVisible = rightMode === "chat";
+  const isChatFullscreen = isChatVisible && chatSize === "fullscreen";
+  const isChatSplit = isChatVisible && chatSize === "split";
+  const isAuditVisible = rightMode === "audit" && Boolean(inspectedToken);
 
-  const handleClearChat = () => {
-    setMessages([]);
-    setGeminiHistory([]);
-    saveChatMessages([]);
-  };
+  const accountLabel = walletContext.address
+    ? `${walletContext.address.slice(0, 4)}..${walletContext.address.slice(-4)}`
+    : firebaseUser?.displayName?.split(" ")[0] ||
+      firebaseUser?.email?.split("@")[0] ||
+      "Account";
 
-  const showAuditPane = Boolean(inspectedToken);
-  const showChatPane = chatOpen;
-  const hasAnyRightPane = showAuditPane || showChatPane;
-
-  const activeMobileTab = leftDrawerOpen
-    ? "portfolio"
-    : showChatPane && rightFocus === "chat"
-      ? "chat"
-      : showAuditPane
-        ? "audit"
-        : "screener";
+  const navItems: Array<{
+    id: PrimarySection;
+    label: string;
+    count?: number;
+  }> = [
+    { id: "scanner", label: "Scanner" },
+    {
+      id: "positions",
+      label: "Positions",
+      count: portfolio.positions.length > 0 ? portfolio.positions.length : undefined,
+    },
+    { id: "studio", label: "Studio" },
+  ];
 
   return (
     <div className="h-dvh flex flex-col bg-slate-50 dark:bg-black text-slate-900 dark:text-[#F4F4F5] overflow-hidden">
-      {/* Clean 3-Zone Top Bar */}
-      <header className="h-14 shrink-0 px-3 sm:px-4 lg:px-5 border-b border-slate-200 dark:border-white/[0.08] bg-white/95 dark:bg-black/95 backdrop-blur-xl flex items-center justify-between gap-3 relative z-40">
-        {/* Left Zone: Brand + Portfolio Drawer Toggle */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          <span className="text-base lg:text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
-            Henzy
-          </span>
-
-          <button
-            type="button"
-            onClick={toggleLeftDrawer}
-            className={`hidden lg:inline-flex min-h-[34px] items-center gap-1.5 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
-              leftDrawerOpen
-                ? "bg-slate-900 text-white border-slate-900 dark:bg-[#F4F4F5] dark:text-black dark:border-[#F4F4F5] font-semibold"
-                : "bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900 hover:border-slate-300 dark:bg-[#0B0B0E] dark:border-white/[0.08] dark:text-[#A1A1AA] dark:hover:text-white dark:hover:border-white/[0.16]"
-            }`}
-          >
-            <PanelLeft className="w-3.5 h-3.5" />
-            <span>Portfolio</span>
-          </button>
-        </div>
-
-        {/* Center Zone: Instant Paste-CA Audit Input */}
-        <form
-          onSubmit={handleQuickCaSubmit}
-          className="hidden sm:flex items-center gap-1.5 flex-1 max-w-md mx-2"
+      {/* Unified 3-Zone Solid Top Bar */}
+      <header className="h-14 shrink-0 px-3 sm:px-5 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-black flex items-center justify-between gap-4 relative z-40">
+        {/* Left: Wordmark */}
+        <button
+          type="button"
+          onClick={() => handleSelectSection("scanner")}
+          className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 hover:opacity-80 transition-opacity"
         >
-          <div className="relative flex-1 min-w-0">
-            <Search className="w-3.5 h-3.5 text-slate-400 dark:text-[#71717A] absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={caInput}
-              onChange={(e) => {
-                setCaInput(e.target.value);
-                if (caError) setCaError(null);
-              }}
-              placeholder={
-                caError || "Paste Solana CA (mint) or ticker to rug-audit..."
-              }
-              aria-label="Paste Solana contract address or ticker"
-              className={`w-full min-h-[34px] pl-8 pr-3 rounded-lg bg-slate-100 dark:bg-[#0B0B0E] border text-xs font-mono text-slate-900 dark:text-white placeholder:font-sans focus:outline-none ${
-                caError
-                  ? "border-red-400 dark:border-red-500/60 placeholder:text-red-600 dark:placeholder:text-red-300"
-                  : "border-slate-200 dark:border-white/[0.1] placeholder:text-slate-400 dark:placeholder:text-[#71717A] focus:border-slate-400 dark:focus:border-white/35"
-              }`}
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={caResolving || !caInput.trim()}
-            className="min-h-[34px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-[#F4F4F5] dark:hover:bg-white dark:text-black text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap shrink-0"
-          >
-            {caResolving ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <ShieldAlert className="w-3.5 h-3.5" />
-            )}
-            <span>Scan CA</span>
-          </button>
-        </form>
+          Henzy
+        </button>
 
-        {/* Right Zone: Collapsible Coach Chat, Wallet Link, Sync & Settings */}
+        {/* Center: Primary Workspace Navigation (Desktop) */}
+        <nav
+          aria-label="Primary workspace navigation"
+          className="hidden lg:flex items-center gap-1"
+        >
+          {navItems.map((item) => {
+            const active = activeSection === item.id && !isChatFullscreen;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSelectSection(item.id)}
+                className={`min-h-[34px] px-3 rounded-lg text-[13px] whitespace-nowrap shrink-0 transition-colors inline-flex items-center gap-1.5 ${
+                  active
+                    ? "bg-slate-100 dark:bg-white/[0.09] text-slate-900 dark:text-white font-semibold"
+                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100/70 dark:text-[#8E8E98] dark:hover:text-white dark:hover:bg-white/[0.04] font-medium"
+                }`}
+              >
+                <span>{item.label}</span>
+                {item.count !== undefined && (
+                  <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-[#A1A1AA]">
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Right: Primary Henzy Chat Toggle + Compact Account & Theme Popover */}
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={toggleChatPanel}
-            className={`hidden lg:inline-flex relative min-h-[34px] items-center gap-1.5 px-3 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
-              chatOpen
-                ? "bg-slate-900 text-white border-slate-900 dark:bg-[#F4F4F5] dark:text-black dark:border-[#F4F4F5] font-semibold"
-                : "bg-slate-100 border-slate-200 text-slate-700 hover:text-slate-900 hover:border-slate-300 dark:bg-[#0B0B0E] dark:border-white/[0.08] dark:text-[#D4D4D8] dark:hover:text-white dark:hover:border-white/[0.18]"
+            onClick={handleToggleChat}
+            aria-pressed={isChatVisible}
+            className={`hidden lg:inline-flex min-h-[34px] items-center gap-1.5 px-3.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              isChatVisible
+                ? "bg-slate-900 text-white border-slate-900 dark:bg-[#F4F4F5] dark:text-black dark:border-[#F4F4F5]"
+                : "bg-white hover:bg-slate-100 border-slate-300 text-slate-900 dark:bg-[#0E0E12] dark:hover:bg-white/[0.08] dark:border-white/[0.14] dark:text-white"
             }`}
           >
-            <MessageSquare className="w-3.5 h-3.5" />
-            <span>Coach Chat</span>
-            {chatUnread && !chatOpen && (
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" />
+            <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+            <span>Henzy Chat</span>
+            {chatUnread && !isChatVisible && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0"
+                aria-label="Unread message"
+              />
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={onOpenAuthGate}
-            title="Optional Solana wallet & cloud settings"
-            className="min-h-[34px] flex items-center gap-1.5 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-slate-700 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] dark:border-white/[0.08] dark:text-[#D4D4D8] text-xs font-medium whitespace-nowrap transition-colors"
-          >
-            <WalletIcon
-              className={`w-3.5 h-3.5 shrink-0 ${
-                walletContext.address
-                  ? "text-emerald-600 dark:text-emerald-400"
-                  : "text-slate-500 dark:text-[#8E8E98]"
-              }`}
-            />
-            <span className="font-mono tabular-nums">
-              {walletContext.address
-                ? `${walletContext.address.slice(0, 4)}..${walletContext.address.slice(-4)}`
-                : "Link Wallet"}
-            </span>
-          </button>
-
-          {firebaseUser ? (
+          <div className="relative" ref={accountMenuRef}>
             <button
               type="button"
-              onClick={onSignOut}
-              title={firebaseUser.email || "Sign out"}
-              aria-label="Sign out"
-              className="min-h-[34px] px-2 sm:px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-xs text-slate-600 hover:text-slate-900 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] dark:border-white/[0.08] dark:text-[#A1A1AA] dark:hover:text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              onClick={() => setAccountMenuOpen((open) => !open)}
+              aria-expanded={accountMenuOpen}
+              aria-haspopup="menu"
+              className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-slate-50 hover:bg-slate-100 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] text-xs font-medium text-slate-700 dark:text-[#E4E4E7] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Sign out</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onOpenAuthGate}
-              className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-xs text-slate-700 hover:text-slate-900 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] dark:border-white/[0.1] dark:text-[#E4E4E7] flex items-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              <span>Sync</span>
-            </button>
-          )}
-
-          {/* Settings Menu (Theme Selector + Gemini Check) */}
-          <div className="relative" ref={settingsRef}>
-            <button
-              type="button"
-              onClick={() => setSettingsOpen((prev) => !prev)}
-              aria-label="Settings"
-              aria-expanded={settingsOpen}
-              title="Appearance & AI diagnostics"
-              className={`min-h-[34px] min-w-[34px] px-2 rounded-lg border flex items-center justify-center transition-colors ${
-                settingsOpen
-                  ? "bg-slate-900 text-white border-slate-900 dark:bg-[#F4F4F5] dark:text-black dark:border-[#F4F4F5]"
-                  : "bg-slate-100 hover:bg-slate-200/80 border-slate-200 text-slate-600 hover:text-slate-900 dark:bg-[#0B0B0E] dark:hover:bg-white/[0.08] dark:border-white/[0.08] dark:text-[#A1A1AA] dark:hover:text-white"
-              }`}
-            >
-              <Settings className="w-3.5 h-3.5" />
+              {walletContext.address ? (
+                <WalletIcon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              ) : (
+                <UserIcon className="w-3.5 h-3.5 text-slate-500 dark:text-[#8E8E98] shrink-0" />
+              )}
+              <span
+                className={`max-w-[110px] truncate ${
+                  walletContext.address ? "font-mono tabular-nums" : ""
+                }`}
+              >
+                {accountLabel}
+              </span>
+              <ChevronDown className="w-3 h-3 text-slate-400 dark:text-[#71717A] shrink-0" />
             </button>
 
-            <AnimatePresence>
-              {settingsOpen && (
-                <motion.div
-                  initial={{ opacity: 0, y: 6, scale: 0.97 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 4, scale: 0.97 }}
-                  transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                  role="dialog"
-                  aria-label="Theme settings"
-                  className="absolute right-0 mt-2 w-64 rounded-2xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.12] p-3.5 shadow-xl dark:shadow-2xl z-50 space-y-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                      Appearance
-                    </span>
-                    <span className="text-[11px] font-medium text-slate-500 dark:text-[#8E8E98]">
-                      {themeMode === "system"
-                        ? `System (${resolvedTheme === "dark" ? "Dark" : "Light"})`
-                        : resolvedTheme === "dark"
-                          ? "Dark"
-                          : "Light"}
-                    </span>
+            {accountMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Account and workspace settings"
+                className="absolute right-0 mt-2 w-64 rounded-xl bg-white dark:bg-[#0B0B0E] border border-slate-200 dark:border-white/[0.12] p-2 shadow-xl dark:shadow-2xl z-50 space-y-1"
+              >
+                <div className="px-2.5 py-2 border-b border-slate-100 dark:border-white/[0.08] mb-1">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                    {firebaseUser?.email || "Local workspace"}
                   </div>
+                  <div className="text-[11px] text-slate-500 dark:text-[#8E8E98] mt-0.5 font-mono truncate">
+                    {walletContext.address
+                      ? `Wallet ${walletContext.address.slice(0, 6)}..${walletContext.address.slice(-4)}`
+                      : "No Solana wallet linked"}
+                  </div>
+                </div>
 
-                  <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onOpenAuthGate();
+                  }}
+                  className="w-full min-h-[34px] px-2.5 rounded-lg text-left text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 dark:text-[#D4D4D8] dark:hover:text-white dark:hover:bg-white/[0.06] flex items-center gap-2 transition-colors"
+                >
+                  {firebaseUser ? (
+                    <WalletIcon className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-[#8E8E98]" />
+                  ) : (
+                    <LogIn className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-[#8E8E98]" />
+                  )}
+                  <span>
+                    {firebaseUser ? "Wallet & cloud sync" : "Sign in & link wallet"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleOpenMandateDrawer}
+                  className="w-full min-h-[34px] px-2.5 rounded-lg text-left text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 dark:text-[#D4D4D8] dark:hover:text-white dark:hover:bg-white/[0.06] flex items-center gap-2 transition-colors"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-[#8E8E98]" />
+                  <span>Risk mandate</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onReplayOnboarding();
+                  }}
+                  className="w-full min-h-[34px] px-2.5 rounded-lg text-left text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 dark:text-[#D4D4D8] dark:hover:text-white dark:hover:bg-white/[0.06] flex items-center gap-2 transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-[#8E8E98]" />
+                  <span>Replay onboarding</span>
+                </button>
+
+                <div className="pt-1.5 mt-1 border-t border-slate-100 dark:border-white/[0.08] px-1">
+                  <div className="px-1.5 pb-1.5 text-[11px] font-medium text-slate-500 dark:text-[#8E8E98]">
+                    Theme
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-black border border-slate-200 dark:border-white/[0.08]">
                     {(
                       [
                         { id: "light", label: "Light", icon: Sun },
                         { id: "dark", label: "Dark", icon: Moon },
-                        { id: "system", label: "System", icon: Monitor },
+                        { id: "system", label: "Auto", icon: Monitor },
                       ] as Array<{
                         id: ThemeMode;
                         label: string;
@@ -782,105 +685,63 @@ function HenzyWorkspace({
                           type="button"
                           onClick={() => setThemeMode(opt.id)}
                           aria-pressed={active}
-                          className={`min-h-[34px] px-2 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                          className={`min-h-[30px] px-1.5 rounded-md text-[11px] font-medium flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
                             active
-                              ? "bg-white text-slate-900 shadow-xs border border-slate-200/80 dark:bg-[#F4F4F5] dark:text-black dark:border-transparent font-semibold"
-                              : "text-slate-600 hover:text-slate-900 dark:text-[#8E8E98] dark:hover:text-white border border-transparent"
+                              ? "bg-white text-slate-900 dark:bg-[#F4F4F5] dark:text-black font-semibold"
+                              : "text-slate-600 hover:text-slate-900 dark:text-[#8E8E98] dark:hover:text-white"
                           }`}
                         >
-                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <Icon className="w-3 h-3 shrink-0" />
                           <span>{opt.label}</span>
                         </button>
                       );
                     })}
                   </div>
+                </div>
 
-                  <p className="text-[11px] text-slate-500 dark:text-[#71717A] leading-relaxed">
-                    {themeMode === "system"
-                      ? "Automatically matches your operating system theme."
-                      : "Applied immediately across screener, audits, and chat."}
-                  </p>
-
-                  <div className="pt-2.5 border-t border-slate-200 dark:border-white/[0.08] space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                        AI Connection Check
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleTestGeminiServer()}
-                        disabled={probingGemini}
-                        className="min-h-[28px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[11px] font-medium text-slate-900 dark:text-white flex items-center gap-1 whitespace-nowrap"
-                      >
-                        {probingGemini ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <Wrench className="w-3 h-3" />
-                        )}
-                        <span>Test Gemini</span>
-                      </button>
-                    </div>
-                    {geminiDiag && (
-                      <div className="rounded-lg bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/[0.08] p-2 text-[11px] text-slate-700 dark:text-[#D4D4D8] space-y-0.5 tabular-nums">
-                        <div>
-                          Runtime:{" "}
-                          <strong>{geminiDiag.runtime || "server"}</strong> · Key:{" "}
-                          <strong>
-                            {geminiDiag.hasGeminiKey ? "Set" : "Missing"}
-                          </strong>
-                        </div>
-                        {geminiDiag.probe && (
-                          <div>
-                            Probe:{" "}
-                            <strong
-                              className={
-                                geminiDiag.probe.ok
-                                  ? "text-emerald-600 dark:text-emerald-400"
-                                  : "text-red-600 dark:text-red-400"
-                              }
-                            >
-                              {geminiDiag.probe.ok ? "OK" : "FAILED"}
-                            </strong>
-                            {geminiDiag.probe.model
-                              ? ` · ${geminiDiag.probe.model}`
-                              : ""}
-                            {geminiDiag.probe.latencyMs
-                              ? ` (${geminiDiag.probe.latencyMs}ms)`
-                              : ""}
-                            {geminiDiag.probe.error
-                              ? ` — ${geminiDiag.probe.error}`
-                              : ""}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+                <div className="pt-1 mt-1 border-t border-slate-100 dark:border-white/[0.08]">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onSignOut();
+                    }}
+                    className="w-full min-h-[34px] px-2.5 rounded-lg text-left text-xs font-medium text-slate-600 hover:text-red-600 hover:bg-red-500/[0.06] dark:text-[#A1A1AA] dark:hover:text-red-400 flex items-center gap-2 transition-colors"
+                  >
+                    <LogOut className="w-3.5 h-3.5 shrink-0" />
+                    <span>{firebaseUser ? "Sign out" : "Back to landing"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </header>
 
-      {/* Main DEX-First Workspace: Left Portfolio + Primary DexScreener Table + Right Audit/Chat */}
+      {/* Main Split-Capable Workspace */}
       <div className="flex-1 min-h-0 relative flex overflow-hidden">
-        {/* Mobile drawer backdrop */}
-        {(leftDrawerOpen || hasAnyRightPane) && (
+        {/* Scrim for Mobile Audit Sheet or On-Demand Risk Mandate Drawer */}
+        {(mandateDrawerOpen || isAuditVisible) && (
           <button
             type="button"
             aria-label="Close open drawer"
             onClick={() => {
-              setLeftDrawerOpen(false);
-              setInspectedToken(null);
-              setChatOpen(false);
+              if (mandateDrawerOpen) {
+                setMandateDrawerOpen(false);
+              } else {
+                handleCloseAudit();
+              }
             }}
-            className="lg:hidden fixed inset-0 top-14 bottom-14 bg-slate-950/35 dark:bg-black/70 z-20"
+            className={`fixed inset-0 top-14 bottom-14 lg:bottom-0 bg-slate-950/45 dark:bg-black/70 ${
+              mandateDrawerOpen ? "z-30" : "z-20 lg:hidden"
+            }`}
           />
         )}
 
-        {/* Left Collapsible Drawer: Portfolio, Wallet & Mandate */}
-        {leftDrawerOpen && (
-          <div className="absolute inset-y-0 left-0 z-30 w-[310px] max-w-[88vw] lg:static lg:z-auto lg:w-[300px] shrink-0 h-full bg-white dark:bg-black shadow-2xl lg:shadow-none">
+        {/* On-Demand Risk Mandate & Wallet Slide-Over Drawer */}
+        {mandateDrawerOpen && (
+          <div className="absolute inset-y-0 right-0 z-40 w-[340px] max-w-[92vw] h-full bg-white dark:bg-black border-l border-slate-200 dark:border-white/[0.08] shadow-2xl">
             <SidebarPanel
               portfolio={portfolio}
               walletContext={walletContext}
@@ -890,159 +751,80 @@ function HenzyWorkspace({
               onAuditWallet={handleAuditWallet}
               onScanTokenMint={handleScanTokenMint}
               onOpenAuthGate={onOpenAuthGate}
-              onClose={() => setLeftDrawerOpen(false)}
+              onClose={() => setMandateDrawerOpen(false)}
             />
           </div>
         )}
 
-        {/* Primary Center Stage: DexScreener-Style Solana Screener */}
-        <DexScreenerTable
-          activeFeed={screenerFeed}
-          onFeedChange={setScreenerFeed}
-          selectedMint={inspectedToken?.mint ?? null}
-          selectedSymbol={inspectedToken?.symbol ?? null}
-          onSelectToken={handleSelectToken}
-          onOpenChart={(target) => setChartTarget(target)}
-          portfolio={portfolio}
-          refreshingPortfolio={refreshingPortfolio}
-          onRefreshPortfolio={refreshPortfolioLive}
-          studioProps={{
-            morningBrief,
-            afterReport,
-            pastPostsRaw,
-            voiceProfile,
-            drafts,
-            auditLog,
-            userMemory,
-            onTriggerPrompt: (prompt) => {
-              setChatOpen(true);
-              setRightFocus("chat");
-              void handleSendMessage(prompt);
-            },
-          }}
-        />
+        {/* Primary Stage: Scanner / Positions / Studio */}
+        <div
+          className={
+            isChatFullscreen
+              ? "hidden"
+              : isChatSplit
+                ? "flex-1 lg:flex-none lg:w-1/2 min-w-0 h-full flex"
+                : "flex-1 min-w-0 h-full flex"
+          }
+        >
+          <DexScreenerTable
+            activeFeed={screenerFeed}
+            onFeedChange={handleFeedChange}
+            selectedMint={inspectedToken?.mint ?? null}
+            selectedSymbol={inspectedToken?.symbol ?? null}
+            onSelectToken={handleSelectToken}
+            onScanMint={handleScanTokenMint}
+            onOpenChart={handleOpenChart}
+            portfolio={portfolio}
+            refreshingPortfolio={refreshingPortfolio}
+            onRefreshPortfolio={refreshPortfolioLive}
+            walletContext={walletContext}
+            onAuditWallet={handleAuditWallet}
+            onOpenMandateDrawer={handleOpenMandateDrawer}
+            onOpenAuthGate={onOpenAuthGate}
+            isOccluded={isChatFullscreen}
+            compactSplit={isChatSplit}
+            studioProps={studioProps}
+          />
+        </div>
 
-        {/* Right Rail: Token Audit & Paper Swap Drawer AND/OR Collapsible Coach Chat */}
-        {hasAnyRightPane && (
-          <div
-            className={`absolute inset-y-0 right-0 z-30 w-full sm:w-[430px] max-w-[95vw] lg:static lg:z-auto shrink-0 h-full flex bg-white dark:bg-black shadow-2xl lg:shadow-none ${
-              showAuditPane && showChatPane
-                ? "lg:w-[430px] 2xl:w-[820px]"
-                : "lg:w-[430px]"
-            }`}
-          >
-            {/* Below 2xl when BOTH Audit & Coach Chat are open: clean top tab toggle */}
-            {showAuditPane && showChatPane ? (
-              <div className="flex-1 min-w-0 h-full flex 2xl:grid 2xl:grid-cols-[430px_390px]">
-                <div
-                  className={`flex-1 min-w-0 h-full flex flex-col ${
-                    rightFocus === "audit" ? "flex" : "hidden 2xl:flex"
-                  }`}
-                >
-                  <div className="2xl:hidden px-3 py-1.5 border-b border-l border-slate-200 dark:border-white/[0.08] bg-slate-100 dark:bg-[#0B0B0E] flex items-center justify-between gap-2 shrink-0">
-                    <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-white dark:bg-black border border-slate-200 dark:border-white/[0.08] flex-1">
-                      <button
-                        type="button"
-                        onClick={() => setRightFocus("audit")}
-                        className="min-h-[26px] rounded-md text-[11px] font-semibold bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black"
-                      >
-                        Audit &amp; Swap
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRightFocus("chat")}
-                        className="min-h-[26px] rounded-md text-[11px] font-medium text-slate-500 dark:text-[#8E8E98]"
-                      >
-                        Coach Chat
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex-1 min-h-0">
-                    <TokenAuditDrawer
-                      target={inspectedToken!}
-                      onClose={() => setInspectedToken(null)}
-                      onOpenChart={(t) => setChartTarget(t)}
-                      onAskHenzy={(prompt) => void handleSendMessage(prompt)}
-                    />
-                  </div>
-                </div>
-
-                <div
-                  className={`flex-1 min-w-0 h-full flex flex-col border-l border-slate-200 dark:border-white/[0.08] ${
-                    rightFocus === "chat" ? "flex" : "hidden 2xl:flex"
-                  }`}
-                >
-                  <div className="2xl:hidden px-3 py-1.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-100 dark:bg-[#0B0B0E] flex items-center justify-between gap-2 shrink-0">
-                    <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-white dark:bg-black border border-slate-200 dark:border-white/[0.08] flex-1">
-                      <button
-                        type="button"
-                        onClick={() => setRightFocus("audit")}
-                        className="min-h-[26px] rounded-md text-[11px] font-medium text-slate-500 dark:text-[#8E8E98]"
-                      >
-                        Audit &amp; Swap
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRightFocus("chat")}
-                        className="min-h-[26px] rounded-md text-[11px] font-semibold bg-slate-900 text-white dark:bg-[#F4F4F5] dark:text-black"
-                      >
-                        Coach Chat
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex-1 min-h-0">
-                    <ChatPanel
-                      messages={messages}
-                      streamingText={streamingText}
-                      toolStatus={toolStatus}
-                      isSending={isSending}
-                      onSendMessage={handleSendMessage}
-                      onClearChat={handleClearChat}
-                      tradingFocus={tradingFocus}
-                      onOpenOpportunity={handleOpenOpportunity}
-                      onScanOpportunities={() =>
-                        handleScanOpportunity({ force: true })
-                      }
-                      scanningOpportunities={scanningNow}
-                      walletConnected={Boolean(walletContext.address)}
-                      onOpenWalletModal={onOpenAuthGate}
-                      onClose={() => setChatOpen(false)}
-                    />
-                  </div>
-                </div>
-              </div>
-            ) : showAuditPane && inspectedToken ? (
-              <div className="flex-1 min-w-0 h-full">
-                <TokenAuditDrawer
-                  target={inspectedToken}
-                  onClose={() => setInspectedToken(null)}
-                  onOpenChart={(t) => setChartTarget(t)}
-                  onAskHenzy={(prompt) => void handleSendMessage(prompt)}
-                />
-              </div>
-            ) : (
-              <div className="flex-1 min-w-0 h-full border-l border-slate-200 dark:border-white/[0.08]">
-                <ChatPanel
-                  messages={messages}
-                  streamingText={streamingText}
-                  toolStatus={toolStatus}
-                  isSending={isSending}
-                  onSendMessage={handleSendMessage}
-                  onClearChat={handleClearChat}
-                  tradingFocus={tradingFocus}
-                  onOpenOpportunity={handleOpenOpportunity}
-                  onScanOpportunities={() =>
-                    handleScanOpportunity({ force: true })
-                  }
-                  scanningOpportunities={scanningNow}
-                  walletConnected={Boolean(walletContext.address)}
-                  onOpenWalletModal={onOpenAuthGate}
-                  onClose={() => setChatOpen(false)}
-                />
-              </div>
-            )}
+        {/* Side Audit & Paper Swap Drawer (420-440px on desktop, full sheet on mobile) */}
+        {isAuditVisible && inspectedToken && (
+          <div className="absolute inset-y-0 right-0 z-30 w-full sm:w-[430px] max-w-[96vw] lg:static lg:z-auto lg:w-[420px] xl:w-[440px] shrink-0 h-full bg-white dark:bg-black shadow-2xl lg:shadow-none">
+            <TokenAuditDrawer
+              target={inspectedToken}
+              onClose={handleCloseAudit}
+              onOpenChart={handleOpenChart}
+              onAskHenzy={handleSendPromptToChat}
+            />
           </div>
         )}
+
+        {/* Persistent Isolated Chat Pane (50/50 split on desktop, expandable to 100% fullscreen) */}
+        <div
+          className={
+            !isChatVisible
+              ? "hidden"
+              : isChatFullscreen
+                ? "absolute inset-0 z-30 lg:static lg:z-auto w-full h-full flex bg-white dark:bg-black"
+                : "absolute inset-0 z-30 lg:static lg:z-auto lg:w-1/2 shrink-0 h-full flex bg-white dark:bg-black lg:border-l border-slate-200 dark:border-white/[0.08]"
+          }
+        >
+          <WorkspaceChatPane
+            ref={chatPaneRef}
+            isVisible={isChatVisible}
+            chatSize={chatSize}
+            onToggleChatSize={handleToggleChatSize}
+            onClose={handleCloseChat}
+            onUnreadChange={setChatUnread}
+            onOpenStudio={handleOpenStudioFromTool}
+            onOpenOpportunity={handleOpenOpportunity}
+            onOpenWalletModal={onOpenAuthGate}
+            tradingFocus={tradingFocus}
+            walletConnected={Boolean(walletContext.address)}
+            returnToAuditLabel={inspectedToken?.symbol ?? null}
+            onReturnToAudit={inspectedToken ? handleReturnToAudit : undefined}
+          />
+        </div>
       </div>
 
       {/* Click-Only Chart Overlay */}
@@ -1051,86 +833,80 @@ function HenzyWorkspace({
           <ChartModal
             target={chartTarget}
             portfolio={portfolio}
-            onClose={() => setChartTarget(null)}
+            onClose={handleCloseChart}
             onInspectToken={handleSelectToken}
-            onAskHenzy={(prompt) => void handleSendMessage(prompt)}
+            onAskHenzy={handleSendPromptToChat}
           />
         )}
       </AnimatePresence>
 
-      {/* Mobile Bottom Bar (< lg) */}
-      <nav className="lg:hidden shrink-0 border-t border-slate-200 dark:border-white/[0.08] bg-white/95 dark:bg-black/95 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]">
+      {/* Mobile Bottom Navigation Bar (< lg) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="lg:hidden shrink-0 border-t border-slate-200 dark:border-white/[0.08] bg-white dark:bg-black pb-[env(safe-area-inset-bottom)]"
+      >
         <div className="grid grid-cols-4 h-14 px-1">
           {[
             {
-              id: "screener",
-              label: "Screener",
+              id: "scanner",
+              label: "Scanner",
               icon: LayoutGrid,
-              onClick: () => {
-                setLeftDrawerOpen(false);
-                setInspectedToken(null);
-                setChatOpen(false);
-              },
+              active: !isChatVisible && !isAuditVisible && activeSection === "scanner",
+              onClick: () => handleSelectSection("scanner"),
             },
             {
-              id: "audit",
-              label: "Audit",
-              icon: ShieldAlert,
-              onClick: () => {
-                setLeftDrawerOpen(false);
-                setChatOpen(false);
-                if (!inspectedToken) {
-                  handleScanTokenMint(
-                    "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
-                  );
-                } else {
-                  setRightFocus("audit");
-                }
-              },
-            },
-            {
-              id: "portfolio",
-              label: "Portfolio",
+              id: "positions",
+              label: "Positions",
               icon: Briefcase,
-              onClick: toggleLeftDrawer,
+              active: !isChatVisible && !isAuditVisible && activeSection === "positions",
+              onClick: () => handleSelectSection("positions"),
+            },
+            {
+              id: "studio",
+              label: "Studio",
+              icon: FileText,
+              active: !isChatVisible && !isAuditVisible && activeSection === "studio",
+              onClick: () => handleSelectSection("studio"),
             },
             {
               id: "chat",
-              label: "Coach",
+              label: "Chat",
               icon: MessageSquare,
+              active: isChatVisible,
+              unread: chatUnread && !isChatVisible,
               onClick: () => {
-                setLeftDrawerOpen(false);
-                setChatOpen(true);
-                setRightFocus("chat");
+                setMandateDrawerOpen(false);
+                setChatUnread(false);
+                setRightMode("chat");
               },
             },
           ].map((item) => {
             const Icon = item.icon;
-            const active = activeMobileTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={item.onClick}
-                className="relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-transform"
+                className="relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors"
               >
-                {active && (
-                  <motion.span
-                    layoutId="mobile-nav-indicator"
-                    transition={{ type: "spring", stiffness: 500, damping: 38 }}
-                    className="absolute top-0 w-8 h-[2px] rounded-full bg-slate-900 dark:bg-white"
-                  />
+                {item.active && (
+                  <span className="absolute top-0 w-8 h-[2px] rounded-full bg-slate-900 dark:bg-white" />
                 )}
-                <Icon
-                  className={`w-[18px] h-[18px] transition-colors ${
-                    active
-                      ? "text-slate-900 dark:text-white"
-                      : "text-slate-400 dark:text-[#71717A]"
-                  }`}
-                />
+                <span className="relative">
+                  <Icon
+                    className={`w-[18px] h-[18px] ${
+                      item.active
+                        ? "text-slate-900 dark:text-white"
+                        : "text-slate-400 dark:text-[#71717A]"
+                    }`}
+                  />
+                  {item.unread && (
+                    <span className="absolute -top-0.5 -right-1 w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  )}
+                </span>
                 <span
-                  className={`text-[10px] font-medium tracking-tight transition-colors ${
-                    active
+                  className={`text-[10px] font-medium tracking-tight ${
+                    item.active
                       ? "text-slate-900 dark:text-white"
                       : "text-slate-500 dark:text-[#71717A]"
                   }`}
@@ -1150,7 +926,10 @@ function HenzyShell() {
   const { publicKey, connected } = useWallet();
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [view, setView] = useState<AppView>("workspace");
+  const [view, setView] = useState<AppView>("landing");
+  const [pendingOnboardingPrompt, setPendingOnboardingPrompt] = useState<
+    string | null
+  >(null);
   const [showAuthGate, setShowAuthGate] = useState(false);
   const authGateSyncingRef = useRef(false);
 
@@ -1189,14 +968,17 @@ function HenzyShell() {
             });
             await syncLocalFromFirestore(user.uid);
           } catch {
-            // Handled cleanly inside firestoreSync/ErrorBoundary
+            // Handled inside firestoreSync / ErrorBoundary
           }
           setView("workspace");
         }
       } else {
         setFirestoreActiveUser(null);
-        if (!loadLocalMode()) {
-          saveLocalMode(true);
+        const onboarding = loadOnboarding();
+        if (onboarding.completed && loadLocalMode()) {
+          setView("workspace");
+        } else {
+          setView("landing");
         }
       }
       setAuthReady(true);
@@ -1205,12 +987,39 @@ function HenzyShell() {
     return () => unsub();
   }, []);
 
-  const handleSignOut = async () => {
-    await signOutFirebase();
-    saveLocalMode(true);
+  const handleSignOut = useCallback(async () => {
+    if (auth.currentUser) {
+      await signOutFirebase();
+    }
+    saveLocalMode(false);
     setFirestoreActiveUser(null);
-    setView("workspace");
-  };
+    setView("landing");
+  }, []);
+
+  const handleTalkToHenzy = useCallback((initialPrompt?: string) => {
+    setPendingOnboardingPrompt(initialPrompt ?? null);
+    setView("onboarding");
+  }, []);
+
+  const handleConsumeInitialPrompt = useCallback(() => {
+    setPendingOnboardingPrompt(null);
+  }, []);
+
+  const handleBackFromOnboarding = useCallback(() => {
+    setPendingOnboardingPrompt(null);
+    const hasWorkspaceAccess =
+      Boolean(firebaseUser) || (loadOnboarding().completed && loadLocalMode());
+    setView(hasWorkspaceAccess ? "workspace" : "landing");
+  }, [firebaseUser]);
+
+  const handleOpenAuthGate = useCallback(() => {
+    setShowAuthGate(true);
+  }, []);
+
+  const handleReplayOnboarding = useCallback(() => {
+    setPendingOnboardingPrompt(null);
+    setView("onboarding");
+  }, []);
 
   const hasOnboardingHistory = loadOnboarding().messagesUsed > 0;
 
@@ -1229,23 +1038,26 @@ function HenzyShell() {
       {view === "landing" && (
         <LandingView
           hasOnboardingHistory={hasOnboardingHistory}
-          onTalkToHenzy={() => setView("workspace")}
-          onExistingSignIn={() => setShowAuthGate(true)}
+          onTalkToHenzy={handleTalkToHenzy}
+          onExistingSignIn={handleOpenAuthGate}
         />
       )}
 
       {view === "onboarding" && (
         <OnboardingChat
-          onBack={() => setView("workspace")}
-          onOpenAuthGate={() => setShowAuthGate(true)}
+          initialPrompt={pendingOnboardingPrompt}
+          onConsumeInitialPrompt={handleConsumeInitialPrompt}
+          onBack={handleBackFromOnboarding}
+          onOpenAuthGate={handleOpenAuthGate}
         />
       )}
 
       {view === "workspace" && (
         <HenzyWorkspace
           firebaseUser={firebaseUser}
-          onSignOut={handleSignOut}
-          onOpenAuthGate={() => setShowAuthGate(true)}
+          onSignOut={() => void handleSignOut()}
+          onOpenAuthGate={handleOpenAuthGate}
+          onReplayOnboarding={handleReplayOnboarding}
         />
       )}
 
@@ -1260,6 +1072,10 @@ function HenzyShell() {
             }}
             onClose={() => setShowAuthGate(false)}
             onAuthenticated={() => {
+              const cur = loadOnboarding();
+              if (!cur.completed) {
+                saveOnboarding({ ...cur, completed: true });
+              }
               setShowAuthGate(false);
               setView("workspace");
             }}

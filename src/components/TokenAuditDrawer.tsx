@@ -11,7 +11,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useState } from "react";
 import { normalizeCoinId } from "../services/coingecko";
 import {
   SOLANA_MEME_AND_CORE_TOKENS,
@@ -58,7 +58,7 @@ function formatPriceUsd(val: number): string {
   return `$${val.toPrecision(4)}`;
 }
 
-export function TokenAuditDrawer({
+export const TokenAuditDrawer = memo(function TokenAuditDrawer({
   target,
   onClose,
   onOpenChart,
@@ -739,4 +739,4 @@ export function TokenAuditDrawer({
       </div>
     </aside>
   );
-}
+});

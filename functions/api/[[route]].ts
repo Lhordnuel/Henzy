@@ -96,9 +96,17 @@ function buildRetrySchedule(preferLightPrimary?: boolean): string[] {
     : [first, first, first];
 }
 
-function markModelCooldown(model: string, status: number) {
-  if (status === 429 || status === 503 || status === 504 || status === 404) {
-    modelCooldownUntil.set(model, Date.now() + 20_000);
+function markModelCooldown(
+  model: string,
+  status: number,
+  dailyQuotaExhausted = false
+) {
+  if (dailyQuotaExhausted) {
+    modelCooldownUntil.set(model, Date.now() + 15 * 60_000);
+  } else if (status === 404) {
+    modelCooldownUntil.set(model, Date.now() + 10 * 60_000);
+  } else if (status === 429 || status === 503 || status === 504) {
+    modelCooldownUntil.set(model, Date.now() + 30_000);
   }
 }
 
@@ -109,7 +117,14 @@ function clearModelCooldown(model: string) {
 function formatGeminiStatusError(
   status: number,
   rawBody: string
-): { message: string; status: number; transient: boolean; fatalKeyError: boolean } {
+): {
+  message: string;
+  status: number;
+  transient: boolean;
+  fatalKeyError: boolean;
+  dailyQuotaExhausted: boolean;
+  skipModelInRequest: boolean;
+} {
   let clean = rawBody.trim();
   try {
     const parsed = JSON.parse(clean) as { error?: { message?: string }; message?: string };
@@ -126,9 +141,18 @@ function formatGeminiStatusError(
       clean
     );
 
+  const dailyQuotaExhausted =
+    (status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(rawBody)) &&
+    /free_tier_requests|requests per day|daily limit|GenerateRequestsPerDay/i.test(
+      rawBody
+    );
+
+  const skipModelInRequest = dailyQuotaExhausted || status === 404;
+
   const transient =
     status === 503 ||
     status === 429 ||
+    status === 404 ||
     status === 500 ||
     status === 502 ||
     status === 504 ||
@@ -141,6 +165,8 @@ function formatGeminiStatusError(
       status: status === 403 ? 403 : 401,
       transient: false,
       fatalKeyError: true,
+      dailyQuotaExhausted: false,
+      skipModelInRequest: true,
     };
   }
   if (status === 503 || status === 504 || /high demand|UNAVAILABLE|timed out/i.test(clean)) {
@@ -150,6 +176,8 @@ function formatGeminiStatusError(
       status: status === 504 ? 504 : 503,
       transient: true,
       fatalKeyError: false,
+      dailyQuotaExhausted: false,
+      skipModelInRequest: false,
     };
   }
   if (status === 429 || /RESOURCE_EXHAUSTED|rate limit|quota/i.test(clean)) {
@@ -159,6 +187,8 @@ function formatGeminiStatusError(
       status: 429,
       transient: true,
       fatalKeyError: false,
+      dailyQuotaExhausted,
+      skipModelInRequest,
     };
   }
   return {
@@ -166,6 +196,8 @@ function formatGeminiStatusError(
     status: status || 500,
     transient,
     fatalKeyError: false,
+    dailyQuotaExhausted: false,
+    skipModelInRequest,
   };
 }
 
@@ -190,7 +222,8 @@ async function fetchWithTimeout(
 async function generateGeminiJsonWithFallback(
   env: CFEnv,
   buildBody: (model: string) => Record<string, unknown>,
-  preferLightPrimary = false
+  preferLightPrimary = false,
+  onModelUsed?: (model: string) => void
 ): Promise<string> {
   const apiKey = resolveGeminiKey(env);
   if (!apiKey) {
@@ -203,7 +236,10 @@ async function generateGeminiJsonWithFallback(
   }
 
   const schedule = buildRetrySchedule(preferLightPrimary);
-  const backoffsMs = [0, 300, 850, 1400];
+  const skippedModels = new Set<string>();
+  const triedModels = new Set<string>();
+  const retryBackoffsMs = [600, 1500];
+  let retryCount = 0;
   let lastErr: { message: string; status: number } = {
     message: "Gemini API unavailable.",
     status: 503,
@@ -211,8 +247,13 @@ async function generateGeminiJsonWithFallback(
 
   for (let i = 0; i < schedule.length; i++) {
     const model = schedule[i];
-    const delay = backoffsMs[i] ?? 1000;
-    if (delay > 0) await sleepCf(delay + Math.floor(Math.random() * 150));
+    if (skippedModels.has(model)) continue;
+    if (triedModels.has(model)) {
+      const delay = retryBackoffsMs[retryCount] ?? 1500;
+      retryCount += 1;
+      await sleepCf(delay + Math.floor(Math.random() * 150));
+    }
+    triedModels.add(model);
     try {
       const res = await fetchWithTimeout(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -225,13 +266,16 @@ async function generateGeminiJsonWithFallback(
           },
           body: JSON.stringify(buildBody(model)),
         },
-        20_000
+        25_000
       );
 
       if (!res.ok) {
         const text = await res.text().catch(() => "");
         const info = formatGeminiStatusError(res.status, text);
-        markModelCooldown(model, info.status);
+        markModelCooldown(model, info.status, info.dailyQuotaExhausted);
+        if (info.skipModelInRequest) {
+          skippedModels.add(model);
+        }
         lastErr = info;
         if (info.fatalKeyError || !info.transient) break;
         continue;
@@ -248,6 +292,7 @@ async function generateGeminiJsonWithFallback(
         .map((p) => p.text)
         .join("");
       clearModelCooldown(model);
+      onModelUsed?.(model);
       return text;
     } catch (err) {
       const isAbort = err instanceof DOMException && err.name === "AbortError";
@@ -347,7 +392,10 @@ async function handleGeminiStream(
       await writer.write(encoder.encode(": connected\n\n")).catch(() => {});
 
       const schedule = buildRetrySchedule();
-      const backoffsMs = [0, 300, 800, 1400];
+      const skippedModels = new Set<string>();
+      const triedModels = new Set<string>();
+      const retryBackoffsMs = [600, 1500];
+      let retryCount = 0;
       let completed = false;
       let lastErr: { message: string; status: number } = {
         message: "Gemini stream unavailable.",
@@ -356,8 +404,13 @@ async function handleGeminiStream(
 
       for (let i = 0; i < schedule.length; i++) {
         const model = schedule[i];
-        const delay = backoffsMs[i] ?? 1000;
-        if (delay > 0) await sleepCf(delay + Math.floor(Math.random() * 150));
+        if (skippedModels.has(model)) continue;
+        if (triedModels.has(model)) {
+          const delay = retryBackoffsMs[retryCount] ?? 1500;
+          retryCount += 1;
+          await sleepCf(delay + Math.floor(Math.random() * 150));
+        }
+        triedModels.add(model);
 
         const modelParts: Record<string, unknown>[] = [];
         const collectedFunctionCalls: unknown[] = [];
@@ -396,7 +449,10 @@ async function handleGeminiStream(
           if (!upstream.ok || !upstream.body) {
             const errTxt = await upstream.text().catch(() => "");
             const info = formatGeminiStatusError(upstream.status, errTxt);
-            markModelCooldown(model, info.status);
+            markModelCooldown(model, info.status, info.dailyQuotaExhausted);
+            if (info.skipModelInRequest) {
+              skippedModels.add(model);
+            }
             lastErr = info;
             if (info.fatalKeyError || !info.transient) break;
             continue;
@@ -533,7 +589,10 @@ async function handleGeminiStream(
                 ? err.message
                 : "Gemini stream error."
           );
-          markModelCooldown(model, info.status);
+          markModelCooldown(model, info.status, info.dailyQuotaExhausted);
+          if (info.skipModelInRequest) {
+            skippedModels.add(model);
+          }
           lastErr = info;
           if (info.fatalKeyError || !info.transient) break;
         }
@@ -1411,14 +1470,21 @@ async function handleSolanaRugAnalyze(
   const promptContext = buildRugAnalysisPromptContext(mint, onChain, market);
 
   try {
-    const text = await generateGeminiJsonWithFallback(env, (model) =>
-      buildGeminiRestBody({
-        model,
-        contents: `Analyze this Solana token for rug-pull, concentration, liquidity, and structural risk. Reason skeptically across all signals and return structured JSON.\n\n${promptContext}`,
-        systemInstruction: SOLANA_RUG_ANALYST_SYSTEM_PROMPT,
-        responseMimeType: "application/json",
-        responseSchema: RUG_VERDICT_RESPONSE_SCHEMA,
-      })
+    let usedModel: string = VALID_GEMINI_PRIMARY_MODEL;
+    const text = await generateGeminiJsonWithFallback(
+      env,
+      (model) =>
+        buildGeminiRestBody({
+          model,
+          contents: `Analyze this Solana token for rug-pull, concentration, liquidity, and structural risk. Reason skeptically across all signals and return structured JSON.\n\n${promptContext}`,
+          systemInstruction: SOLANA_RUG_ANALYST_SYSTEM_PROMPT,
+          responseMimeType: "application/json",
+          responseSchema: RUG_VERDICT_RESPONSE_SCHEMA,
+        }),
+      false,
+      (m) => {
+        usedModel = m;
+      }
     );
 
     const rawVerdict = JSON.parse((text || "{}").trim());
@@ -1436,7 +1502,7 @@ async function handleSolanaRugAnalyze(
           ? `CoinGecko (${market.coingeckoId})`
           : "Unindexed on CoinGecko (DexScreener fallback)",
         solanaRpc: onChain.rpcSource,
-        aiModel: VALID_GEMINI_PRIMARY_MODEL,
+        aiModel: usedModel,
       },
     };
 
@@ -1501,6 +1567,7 @@ export async function onRequest(context: CFContext): Promise<Response> {
 
     const started = Date.now();
     try {
+      let usedModel: string = VALID_GEMINI_FALLBACK_MODEL;
       const reply = await generateGeminiJsonWithFallback(
         env,
         (model) =>
@@ -1508,13 +1575,16 @@ export async function onRequest(context: CFContext): Promise<Response> {
             model,
             contents: "Reply with OK.",
           }),
-        true
+        true,
+        (m) => {
+          usedModel = m;
+        }
       );
       return jsonResponse({
         ...basePayload,
         probe: {
           ok: Boolean(reply.trim()),
-          model: VALID_GEMINI_FALLBACK_MODEL,
+          model: usedModel,
           latencyMs: Date.now() - started,
         },
       });
